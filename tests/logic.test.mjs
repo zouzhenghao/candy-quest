@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { LEVELS, ROWS, COLS, SPECIAL, TIMED, makeDailyLevel, makeTimedLevel } from '../js/config.js';
+import { BoardEngine } from '../js/board.js';
+import { AutoPlayer, cloneEngine, describeAction } from '../js/autoplay.js';
+
+// 可复现伪随机
+function makeRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function checkInvariants(engine, where) {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const cell = engine.cell(r, c);
+      assert.ok(cell, `${where}: cell missing ${r},${c}`);
+      if (cell.stone > 0) assert.equal(cell.gem, null, `${where}: stone has gem ${r},${c}`);
+      else assert.ok(cell.gem, `${where}: empty non-stone cell ${r},${c}`);
+    }
+  }
+}
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed++;
+  console.log('  ✓', name);
+}
+
+console.log('糖果奇缘 · 核心引擎测试');
+
+test('关卡配置完整且布局尺寸正确', () => {
+  assert.equal(LEVELS.length, 21);
+  for (const lv of LEVELS) {
+    assert.equal(lv.layout.length, ROWS, `关卡 ${lv.id} 行数`);
+    for (const row of lv.layout) {
+      assert.equal(row.length, COLS, `关卡 ${lv.id} 列数`);
+      assert.ok(/^[.12scXYpogABCD]+$/.test(row), `关卡 ${lv.id} 字符合法`);
+    }
+    assert.ok(lv.moves > 0 && lv.goals.length > 0 && lv.starScores.length === 3);
+  }
+});
+
+test('全部关卡初始棋盘无预匹配、有可走步且满足不变量', () => {
+  for (const lv of LEVELS) {
+    for (let seed = 1; seed <= 5; seed++) {
+      const e = new BoardEngine(lv, makeRng(lv.id * 1000 + seed));
+      assert.equal(e.findMatchGroups().length, 0, `关卡 ${lv.id} seed ${seed} 初始无匹配`);
+      assert.ok(e.hasValidMove(), `关卡 ${lv.id} seed ${seed} 有可走步`);
+      checkInvariants(e, `init L${lv.id}`);
+    }
+  }
+});
+
+test('随机游玩全部关卡无异常、无死局、无网格破损', () => {
+  for (const lv of LEVELS) {
+    const rng = makeRng(lv.id * 7919 + 42);
+    const e = new BoardEngine(lv, rng);
+    let turns = 0;
+    while (e.status() === 'playing' && turns < lv.moves) {
+      const hint = e.findHint();
+      assert.ok(hint, `关卡 ${lv.id} 第 ${turns} 步存在可走步`);
+      const res = e.resolveSwap(hint.a, hint.b);
+      assert.equal(res.valid, true, `关卡 ${lv.id} 提示步有效`);
+      checkInvariants(e, `L${lv.id} turn${turns}`);
+      assert.ok(e.hasValidMove(), `关卡 ${lv.id} turn${turns} 结算后无死局`);
+      turns++;
+    }
+    assert.ok(e.score > 0);
+    assert.ok(e.movesLeft === 0 || e.allGoalsMet());
+  }
+});
+
+test('策略性游玩能通关每一关（目标数值可达）', () => {
+  const cleared = [];
+  for (const lv of LEVELS) {
+    let best = 0;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const e = new BoardEngine(lv, makeRng(lv.id * 31337 + attempt * 97 + 3));
+      const ai = new AutoPlayer(e, { useItems: false });
+      while (e.status() === 'playing') {
+        const act = ai.chooseAction();
+        if (!act) break;
+        if (act.kind === 'storm') { e.useStorm(); continue; }
+        if (act.kind !== 'swap') break;
+        e.resolveSwap(act.a, act.b);
+      }
+      if (e.allGoalsMet()) { e.finalizeWin(); best = Math.max(best, e.stars()); break; }
+    }
+    cleared.push({ id: lv.id, stars: best });
+  }
+  console.log('    通关星级:', cleared.map(x => `${x.id}:${x.stars}★`).join(' '));
+  assert.ok(cleared.every(x => x.stars > 0), '所有关卡均可在合理步数内通关');
+});
+
+test('自动游玩策略引擎：克隆隔离、决策有效、道具可用', () => {
+  const lv = LEVELS[7];
+  const e = new BoardEngine(lv, makeRng(2026));
+  const before = JSON.stringify(e.snapshot());
+  const cl = cloneEngine(e);
+  assert.equal(JSON.stringify(cl.snapshot()), before, '克隆棋盘与源一致');
+  cl.resolveSwap(cl.findHint().a, cl.findHint().b);
+  assert.equal(JSON.stringify(e.snapshot()), before, '模拟不影响主棋盘');
+
+  const ai = new AutoPlayer(e, { useItems: true });
+  const profile = { items: { hammer: 3, shuffle: 3, moves: 3, wand: 3 } };
+  const act = ai.chooseAction(profile);
+  assert.ok(act, '应产出有效决策');
+  assert.ok(['swap', 'item'].includes(act.kind));
+  assert.ok(describeAction(act).length > 0, '决策有可读描述');
+  if (act.kind === 'swap') {
+    assert.equal(e.canSwap(act.a, act.b), true, '交换决策合法');
+    const res = e.resolveSwap(act.a, act.b);
+    assert.equal(res.valid, true, '交换决策能产生消除');
+  }
+  // 步数告急且仅有沙漏时，策略应主动续命
+  const low = cloneEngine(e);
+  low.movesLeft = 1;
+  const urgent = new AutoPlayer(low, { useItems: true }).chooseAction({ items: { moves: 2 } });
+  assert.equal(urgent?.item, 'moves', '步数告急时优先使用时间沙漏');
+});
+
+function listGoodMoves(e) {
+  const out = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const a = { r, c };
+    for (const [dr, dc] of [[0, 1], [1, 0]]) {
+      const b = { r: r + dr, c: c + dc };
+      if (!e.canSwap(a, b)) continue;
+      const ga = e.cell(a.r, a.c).gem, gb = e.cell(b.r, b.c).gem;
+      if (ga.special === SPECIAL.RAINBOW || gb.special === SPECIAL.RAINBOW) {
+        out.push({ a, b, weight: 100 }); continue;
+      }
+      if (ga.special && gb.special) { out.push({ a, b, weight: 120 }); continue; }
+      e.doSwap(a, b);
+      const groups = e.findMatchGroups();
+      if (groups.length) {
+        let weight = groups.reduce((s, g) => s + g.cells.length * 2, 0);
+        for (const g of groups) {
+          if (g.hasIntersection) weight += 12;
+          if (g.maxRun >= 5) weight += 15;
+          else if (g.maxRun === 4) weight += 8;
+          for (const p of g.cells) {
+            const cell = e.cell(p.r, p.c);
+            if (cell.ice) weight += 8;
+            if (cell.snow) weight += 8;
+            if (cell.chain) weight += 6;
+            if (cell.stone) weight += 6;
+            for (const [rr, cc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+              if (e.inBounds(p.r + rr, p.c + cc) && e.cell(p.r + rr, p.c + cc).stone) weight += 4;
+            }
+            if (e.level.goals.some(g2 => g2.kind === 'collect' && g2.type === g.type)) weight += 3;
+          }
+        }
+        out.push({ a, b, weight });
+      }
+      e.doSwap(a, b);
+    }
+  }
+  return out;
+}
+
+function fillPattern(e) {
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    e.cell(r, c).gem = e.makeGem((r + c) % 4);
+  }
+}
+
+test('四连生成直线糖果，五连生成彩虹糖，L/T 生成爆炸糖', () => {
+  const lv = { ...LEVELS[0], colors: 4, layout: Array(ROWS).fill('........'), goals: [{ kind: 'score', target: 1 }] };
+  // 4 连：先摆好 3 连，交换补入第 4 颗
+  const e2 = new BoardEngine(lv, makeRng(12));
+  fillPattern(e2);
+  for (let c = 0; c < 3; c++) e2.cell(3, c).gem = e2.makeGem(0);
+  e2.cell(3, 3).gem = e2.makeGem(1);
+  e2.cell(2, 3).gem = e2.makeGem(0);
+  const r2 = e2.resolveSwap({ r: 2, c: 3 }, { r: 3, c: 3 });
+  assert.equal(r2.valid, true);
+  assert.ok(r2.phases.some(p => p.type === 'clear' && p.spawns.some(s => s.special === SPECIAL.LINE_H)), '4连生成横向直线');
+  checkInvariants(e2, '4连');
+
+  // 5 连（通过已存在 3 连 + 交换形成 5 连）
+  const e3 = new BoardEngine(lv, makeRng(13));
+  fillPattern(e3);
+  e3.cell(4, 0).gem = e3.makeGem(2); e3.cell(4, 1).gem = e3.makeGem(2);
+  e3.cell(4, 3).gem = e3.makeGem(2); e3.cell(4, 4).gem = e3.makeGem(2);
+  e3.cell(4, 2).gem = e3.makeGem(1); e3.cell(3, 2).gem = e3.makeGem(2);
+  const r3 = e3.resolveSwap({ r: 3, c: 2 }, { r: 4, c: 2 });
+  assert.equal(r3.valid, true);
+  assert.ok(r3.phases.some(p => p.type === 'clear' && p.spawns.some(s => s.special === SPECIAL.RAINBOW)), '5连生成彩虹糖');
+  checkInvariants(e3, '5连');
+
+  // L 形：交换后形成横 3 + 竖 2 的 L 型 5 连
+  const e4 = new BoardEngine(lv, makeRng(14));
+  fillPattern(e4);
+  e4.cell(4, 2).gem = e4.makeGem(3); e4.cell(4, 3).gem = e4.makeGem(1); e4.cell(4, 4).gem = e4.makeGem(3);
+  e4.cell(3, 3).gem = e4.makeGem(3); e4.cell(5, 3).gem = e4.makeGem(3); e4.cell(6, 3).gem = e4.makeGem(3);
+  const r4 = e4.resolveSwap({ r: 3, c: 3 }, { r: 4, c: 3 });
+  assert.equal(r4.valid, true);
+  assert.ok(r4.phases.some(p => p.type === 'clear' && p.spawns.some(s => s.special === SPECIAL.BOMB)), 'L形生成爆炸糖');
+  checkInvariants(e4, 'L形');
+});
+
+test('特殊糖果组合技与障碍物破除', () => {
+  const layout = Array(ROWS).fill('........');
+  layout[2] = '..11....';
+  layout[3] = '..X.....';
+  const lv = { ...LEVELS[0], colors: 4, layout, goals: [{ kind: 'ice', target: 2 }] };
+  const e = new BoardEngine(lv, makeRng(99));
+  e.cell(4, 2).gem = e.makeGem(0, SPECIAL.LINE_V);
+  e.cell(4, 3).gem = e.makeGem(1, SPECIAL.BOMB);
+  const beforeIce = e.cell(2, 2).ice;
+  const res = e.resolveSwap({ r: 4, c: 2 }, { r: 4, c: 3 });
+  assert.equal(res.valid, true);
+  assert.ok(res.phases.some(p => p.type === 'clear' && p.fx.length > 0), '触发组合技特效');
+  assert.ok(e.cell(2, 2).ice < beforeIce, '纵向直线轰击上方冰层');
+  checkInvariants(e, '组合技');
+});
+
+test('道具锤子与魔杖生效', () => {
+  const lv = { ...LEVELS[0], layout: Array(ROWS).fill('........') };
+  const e = new BoardEngine(lv, makeRng(7));
+  const hammerPhases = e.useHammer(3, 3);
+  assert.ok(hammerPhases.length >= 1);
+  checkInvariants(e, 'hammer');
+  const wand = e.useWand(3, 3);
+  assert.equal(wand.type, 'transform');
+  assert.equal(e.cell(3, 3).gem.special, SPECIAL.RAINBOW);
+});
+
+test('毒液会蔓延、可被净化，且总量受控', () => {
+  const layout = Array(ROWS).fill('........');
+  layout[3] = '...p....';
+  const lv = { ...LEVELS[0], colors: 4, layout, goals: [{ kind: 'poison', target: 6 }] };
+  const e = new BoardEngine(lv, makeRng(401));
+  const countPoison = () => e.cells.flat().filter(c => c.poison > 0).length;
+  assert.equal(countPoison(), 1);
+  const hint = e.findHint();
+  e.resolveSwap(hint.a, hint.b);
+  const after = countPoison();
+  assert.ok(after >= 1 && after <= 3, `单步蔓延受控（实际 ${after}）`);
+  e.useBroom();
+  assert.equal(countPoison(), 0, '全屏清扫可净化全部毒液');
+  assert.ok(e.stats.poisonCleared >= 1);
+  checkInvariants(e, '毒液');
+});
+
+test('泡泡包裹不可交换、礼盒直击打开并爆出特效糖', () => {
+  const layout = Array(ROWS).fill('........');
+  layout[3] = '..o.g...';
+  const lv = { ...LEVELS[0], colors: 4, layout, goals: [{ kind: 'bubble', target: 1 }, { kind: 'gift', target: 1 }] };
+  const e = new BoardEngine(lv, makeRng(402));
+  assert.equal(e.canSwap({ r: 3, c: 2 }, { r: 3, c: 3 }), false, '泡泡格不可交换');
+  assert.equal(e.canSwap({ r: 3, c: 4 }, { r: 3, c: 5 }), false, '礼盒格不可交换');
+  e.useHammer(3, 2);
+  assert.equal(e.cell(3, 2).bubble, 0, '锤子击破泡泡');
+  assert.equal(e.stats.bubblesPopped, 1);
+  e.useHammer(3, 4);
+  assert.equal(e.cell(3, 4).gift, 0, '锤子打开礼盒');
+  assert.equal(e.stats.giftsOpened, 1);
+  checkInvariants(e, '泡泡礼盒');
+});
+
+test('传送带每步推动整行糖果，传送门产生跨区连锁', () => {
+  const layout = Array(ROWS).fill('........');
+  layout[2] = '..A....B';
+  const lv = {
+    ...LEVELS[0], colors: 4, layout,
+    conveyors: [{ row: 5, dir: 1 }],
+    goals: [{ kind: 'score', target: 1 }],
+  };
+  const e = new BoardEngine(lv, makeRng(403));
+  const before = e.cell(5, 0).gem.id;
+  const hint = e.findHint();
+  const phases = e.resolveSwap(hint.a, hint.b).phases;
+  assert.equal(e.cell(5, 1).gem.id, before, '传送带整行右移一格');
+  assert.ok(phases.some(p => p.type === 'conveyor'), '产出传送带动画阶段');
+  // 传送门在补位时触发交换
+  const t = new BoardEngine(lv, makeRng(404));
+  t.cell(2, 2).gem = null;
+  const fall = t.applyGravity();
+  assert.ok(fall.teleports && fall.teleports.length >= 1, '传送门产出跨区传送事件');
+  checkInvariants(e, '传送带');
+  checkInvariants(t, '传送门');
+});
+
+test('全屏清扫、强制交换与甜蜜能量风暴', () => {
+  const layout = Array(ROWS).fill('........');
+  layout[2] = '..11....';
+  const lv = { ...LEVELS[0], colors: 4, layout, goals: [{ kind: 'ice', target: 2 }] };
+  const e = new BoardEngine(lv, makeRng(405));
+  const beforeMoves = e.movesLeft;
+  const forced = e.useForceSwap({ r: 6, c: 0 }, { r: 6, c: 1 });
+  assert.equal(forced.valid, true);
+  assert.equal(e.movesLeft, beforeMoves, '强制交换不扣步数');
+  const broomPhases = e.useBroom();
+  assert.ok(broomPhases.some(p => p.type === 'clear' && p.fx.some(f => f.kind === 'broom')), '全屏清扫产出扫屏特效');
+  assert.equal(e.cell(2, 2).ice, 0, '全屏清扫可破除一层冰');
+  e.energy = 100;
+  assert.equal(e.canStorm(), true);
+  const storm = e.useStorm();
+  assert.ok(storm && storm.length > 0, '满能量可释放风暴');
+  assert.equal(e.stats.stormsUsed, 1, '风暴释放计入统计');
+  assert.ok(e.energy < 100, '释放后能量清空并重新累积');
+  checkInvariants(e, '风暴');
+});
+
+test('通关剩余步数变特效糖自动引爆并产出结算阶段', () => {
+  const lv = { ...LEVELS[0], moves: 25, goals: [{ kind: 'score', target: 1 }] };
+  const e = new BoardEngine(lv, makeRng(406));
+  e.movesLeft = 4;
+  const before = e.score;
+  const bonus = e.finalizeWin();
+  assert.ok(bonus.bonusPhases.length > 0, '剩余步数转化为引爆阶段');
+  assert.ok(bonus.cascadeBonus > 0, '连锁引爆产生额外分数');
+  assert.ok(e.score > before + bonus.movesBonus, '总得分含连锁奖励');
+});
+
+test('每日挑战确定性生成，限时模式配置完整', () => {
+  const d1 = makeDailyLevel('2026-12-24');
+  const d2 = makeDailyLevel('2026-12-24');
+  assert.equal(JSON.stringify(d1), JSON.stringify(d2), '同一天关卡完全一致');
+  assert.ok(d1.goals.length > 0 && d1.dateKey === '2026-12-24');
+  const t = makeTimedLevel();
+  assert.equal(t.timed, true);
+  assert.equal(t.timeLimit, TIMED.seconds);
+});
+
+console.log(`\n全部通过：${passed} 组测试`);

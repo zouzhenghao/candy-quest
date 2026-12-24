@@ -1,0 +1,641 @@
+// ============================================================
+// 糖果奇缘 · 界面渲染与弹层管理
+// ============================================================
+import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, goalText } from './config.js';
+
+const THEME_ACCENTS = {
+  meadow: '#ff7aa2', ice: '#4cc9f0', garden: '#52d681',
+  canyon: '#ff9f1c', candy: '#b185ff', finale: '#ff4d6d',
+};
+
+export function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, m => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[m]));
+}
+
+export class UI {
+  constructor(store, cb) {
+    this.store = store;
+    this.cb = cb;
+    this._lastGoalValues = {};
+    this._toastSeq = 0;
+    this.autoRunning = false;
+  }
+
+  el(id) { return document.getElementById(id); }
+
+  showScreen(name) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    this.el(`screen-${name}`)?.classList.add('active');
+    if (name === 'game') requestAnimationFrame(() => this.cb.onGameResize?.());
+  }
+
+  toast(msg, kind = '') {
+    const root = this.el('toastRoot');
+    const node = document.createElement('div');
+    node.className = `toast ${kind}`;
+    node.textContent = msg;
+    root.appendChild(node);
+    const id = ++this._toastSeq;
+    node.dataset.id = id;
+    setTimeout(() => {
+      node.style.transition = 'opacity .25s, transform .25s';
+      node.style.opacity = '0'; node.style.transform = 'translateY(-10px)';
+      setTimeout(() => node.remove(), 260);
+    }, 2300);
+  }
+
+  openModal(html, { dismissible = true, onClose } = {}) {
+    this.closeModal();
+    const root = this.el('modalRoot');
+    const back = document.createElement('div');
+    back.className = 'modal-backdrop';
+    back.innerHTML = `<div class="modal">${html}</div>`;
+    if (dismissible) {
+      back.addEventListener('click', (e) => {
+        if (e.target === back) { this.closeModal(); onClose?.(); }
+      });
+    }
+    root.appendChild(back);
+    return back.querySelector('.modal');
+  }
+
+  closeModal() { this.el('modalRoot').innerHTML = ''; }
+
+  updateSoundButtons() {
+    const p = this.store.activeProfile;
+    const on = p ? p.settings.sfx : true;
+    ['btnGlobalSound', 'btnMapSound', 'btnGameSound'].forEach(id => {
+      const b = this.el(id);
+      if (b) b.textContent = on ? '🔊' : '🔇';
+    });
+  }
+
+  // ---------- 入口玩家列表 ----------
+  renderProfiles() {
+    const list = this.el('profileList');
+    const profiles = this.store.profiles;
+    if (!profiles.length) {
+      list.innerHTML = '<div class="empty-profiles">还没有玩家档案，点下方按钮创建第一个吧 ✨</div>';
+      return;
+    }
+    list.innerHTML = profiles.map(p => {
+      const cleared = this.store.clearedCount(p);
+      const stars = this.store.totalStars(p);
+      const assist = p.assistEverUsed || Object.values(p.levels).some(r => r.assistUsed);
+      return `
+        <div class="profile-card" data-id="${esc(p.id)}">
+          <div class="profile-avatar">${esc(p.avatar)}</div>
+          <div class="profile-info">
+            <div class="profile-name">${esc(p.name)} ${assist ? '<span class="tag-assist">🛠 辅助</span>' : ''}</div>
+            <div class="profile-meta">
+              <span>🎯 ${cleared}/15 关</span><span>⭐ ${stars}</span><span>🪙 ${p.starCoins}</span>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm profile-play" data-action="play" data-id="${esc(p.id)}">进入</button>
+          <button class="profile-del" data-action="del" data-id="${esc(p.id)}" title="删除档案">✕</button>
+        </div>`;
+    }).join('');
+    list.querySelectorAll('[data-action="play"]').forEach(b => b.onclick = () => this.cb.onSelectProfile(b.dataset.id));
+    list.querySelectorAll('[data-action="del"]').forEach(b => b.onclick = () => this.cb.onDeleteProfile(b.dataset.id));
+  }
+
+  showNewProfileModal() {
+    let avatar = '🐻';
+    const modal = this.openModal(`
+      <h2>新建玩家档案</h2>
+      <p class="modal-sub">每位玩家独立保存关卡进度、道具、成就与音效设置</p>
+      <div class="field"><label for="newProfileName">玩家昵称</label>
+        <input id="newProfileName" maxlength="12" placeholder="输入昵称" autocomplete="off"></div>
+      <div class="field"><label>选择头像</label>
+        <div class="avatar-pick" id="avatarPick">
+          ${['🐻', '🐰', '🦊', '🐱', '🐼', '🦄', '🐸', '🐧'].map((a, i) =>
+            `<button class="avatar-opt ${i === 0 ? 'sel' : ''}" data-avatar="${a}">${a}</button>`).join('')}
+        </div></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="npCancel">取消</button>
+        <button class="btn btn-primary" id="npOk">创建并开始</button>
+      </div>`);
+    modal.querySelectorAll('.avatar-opt').forEach(b => b.onclick = () => {
+      avatar = b.dataset.avatar;
+      modal.querySelectorAll('.avatar-opt').forEach(x => x.classList.remove('sel'));
+      b.classList.add('sel');
+    });
+    const input = modal.querySelector('#newProfileName');
+    setTimeout(() => input.focus(), 80);
+    const submit = () => {
+      const name = input.value.trim();
+      if (!name) { this.toast('请输入玩家昵称'); return; }
+      this.closeModal();
+      this.cb.onCreateProfile(name, avatar);
+    };
+    modal.querySelector('#npOk').onclick = submit;
+    modal.querySelector('#npCancel').onclick = () => this.closeModal();
+    input.onkeydown = e => { if (e.key === 'Enter') submit(); };
+  }
+
+  showDeleteConfirm(profile) {
+    const modal = this.openModal(`
+      <h2>删除玩家档案？</h2>
+      <p class="modal-sub">「${esc(profile.name)}」的关卡进度、道具与成就都将被清除，无法恢复。</p>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="delCancel">再想想</button>
+        <button class="btn btn-primary" id="delOk">确认删除</button>
+      </div>`);
+    modal.querySelector('#delCancel').onclick = () => this.closeModal();
+    modal.querySelector('#delOk').onclick = () => { this.closeModal(); this.cb.onDeleteProfile(profile.id, true); };
+  }
+
+  // ---------- 关卡地图 ----------
+  renderMap() {
+    const p = this.store.activeProfile;
+    if (!p) return;
+    this.el('mapProfileName').textContent = `${p.avatar} ${p.name}`;
+    this.el('mapProfileStars').textContent = `⭐ ${this.store.totalStars(p)} · 🪙 ${p.starCoins}`;
+    const bestEndless = p.endless?.best || 0;
+    this.el('mapProgressText').textContent = `已通关 ${this.store.clearedCount(p)} / ${LEVELS.length} 关 · 三星 ${this.store.threeStarCount(p)} 关${bestEndless ? ` · ♾ ${bestEndless.toLocaleString()}` : ''}`;
+
+    const grid = this.el('levelGrid');
+    grid.innerHTML = LEVELS.map(lv => {
+      const rec = p.levels[lv.id];
+      const locked = lv.id > p.unlockedLevel;
+      const stars = rec?.stars || 0;
+      const assist = rec?.assistUsed;
+      return `
+        <button class="level-card ${locked ? 'locked' : ''} ${rec?.cleared ? 'cleared' : ''}"
+                style="--card-accent:${THEME_ACCENTS[lv.theme] || '#ff7aa2'}"
+                data-level="${lv.id}" ${locked ? 'disabled' : ''}>
+          ${assist ? '<span class="level-assist" title="该关成绩使用过辅助">🛠</span>' : ''}
+          <div class="level-badge">${locked ? '🔒' : lv.id}</div>
+          <div class="level-name">${esc(lv.name)}</div>
+          <div class="level-chapter">${esc(lv.chapter)}</div>
+          <div class="level-stars">${[1, 2, 3].map(i => `<span class="${i <= stars ? '' : 'off'}">★</span>`).join('')}</div>
+          <div class="level-best">${rec?.bestScore ? '最高 ' + rec.bestScore : (locked ? '未解锁' : '待挑战')}</div>
+        </button>`;
+    }).join('');
+    grid.querySelectorAll('.level-card:not(.locked)').forEach(b => {
+      b.onclick = () => this.cb.onSelectLevel(Number(b.dataset.level));
+    });
+
+    const slot = this.el('assistSlot');
+    slot.innerHTML = this.store.assistUnlocked
+      ? `<button class="btn btn-sm" style="background:#fff0c4;color:#8c5300;border:1px solid #ffc95c" id="btnAssistMap">🛠 辅助模式 ${p.assistEnabled ? 'ON' : 'OFF'}</button>`
+      : '';
+    if (this.store.assistUnlocked) this.el('btnAssistMap').onclick = () => this.cb.onOpenAssist();
+  }
+
+  // ---------- 游戏 HUD ----------
+  renderGoalBar(engine, animate = false) {
+    const bar = this.el('goalBar');
+    if (engine.level.endless) {
+      const next = this._endlessMilestone || 6000;
+      const html = `<div class="goal-chip" title="每达成 6000 分自动奖励 5 步">♾️ <span class="goal-count">冲分 ${engine.score} / 下个里程碑 ${next}</span></div>`;
+      if (bar.innerHTML !== html) bar.innerHTML = html;
+      return;
+    }
+    if (engine.level.timed) {
+      const next = this._timedMilestone || 5000;
+      const html = `<div class="goal-chip" title="每满 5000 分自动奖励 +10 秒">⏱️ <span class="goal-count">冲分 ${engine.score} / 下个 +10 秒 ${next}</span></div>`;
+      if (bar.innerHTML !== html) bar.innerHTML = html;
+      return;
+    }
+    const html = engine.level.goals.map((g, i) => {
+      const cur = engine.goalProgress(g);
+      const done = cur >= g.target;
+      const ico = g.kind === 'collect'
+        ? `<span class="gem-dot" style="background:${GEM_TYPES[g.type].color}"></span>`
+        : `<span class="goal-ico">${GOAL_META[g.kind].icon}</span>`;
+      const prev = this._lastGoalValues[i];
+      const pop = animate && prev !== undefined && cur > prev ? ' pop' : '';
+      this._lastGoalValues[i] = cur;
+      return `<div class="goal-chip ${done ? 'done' : ''}${pop}" title="${esc(goalText(g))}">${ico}<span class="goal-count">${cur}/${g.target}</span>${done ? '✓' : ''}</div>`;
+    }).join('');
+    if (bar.innerHTML !== html) bar.innerHTML = html;
+  }
+
+  renderItems(profile, selectedItem = null) {
+    const bar = this.el('itemBar');
+    bar.innerHTML = Object.values(ITEMS).map(it => `
+      <button class="item-btn ${selectedItem === it.id ? 'selected' : ''}" data-item="${it.id}" title="${esc(it.desc)}">
+        <span class="item-count">${profile.items[it.id] || 0}</span>
+        <span class="item-ico">${it.icon}</span>
+        <span class="item-name">${it.name}</span>
+      </button>`).join('');
+    bar.querySelectorAll('.item-btn').forEach(b => {
+      b.onclick = () => this.cb.onItemClick(b.dataset.item);
+    });
+  }
+
+  updateHUD(engine, profile) {
+    this.el('gameLevelNum').textContent = engine.level.endless
+      ? '♾ 无尽挑战 · 冲刺最高分'
+      : engine.level.timed
+        ? '⏱ 限时冲刺 · 争分夺秒'
+        : engine.level.daily
+          ? `📅 ${engine.level.name}`
+          : `第 ${engine.level.id} 关 · ${engine.level.chapter}`;
+    this.el('gameLevelName').textContent = engine.level.name;
+    this.el('gameMoves').textContent = engine.level.timed
+      ? `${Math.ceil(engine.timeLeft ?? 0)}s`
+      : engine.movesLeft;
+    const label = this.el('movesBox')?.querySelector('.stat-label');
+    if (label) label.textContent = engine.level.timed ? '剩余时间' : '剩余步数';
+    this.el('gameScore').textContent = engine.score;
+    const box = this.el('movesBox');
+    box.classList.toggle('danger', engine.level.timed ? (engine.timeLeft ?? 0) <= 10 : engine.movesLeft <= 5);
+    this.renderGoalBar(engine, true);
+    this.renderItems(profile);
+    this.updateStarProgress(engine);
+    this.updateEnergy(engine);
+    const chip = this.el('gameAssistChip');
+    const banner = this.el('assistBanner');
+    const show = this.store.assistUnlocked && profile.assistEnabled;
+    chip.classList.toggle('hidden', !show);
+    banner.classList.toggle('hidden', !show || this.autoRunning);
+    if (show) {
+      chip.textContent = '🛠 辅助';
+      chip.onclick = () => this.cb.onOpenAssist();
+      chip.style.cursor = 'pointer';
+    }
+  }
+
+  updateStarProgress(engine) {
+    const [a, b, c] = engine.level.starScores;
+    const fill = this.el('starFill');
+    const hint = this.el('starHint');
+    const t1 = this.el('starTick1'), t2 = this.el('starTick2');
+    if (!fill || !hint) return;
+    const ratio = Math.min(1, engine.score / c);
+    fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+    t1.style.left = `${(a / c * 100).toFixed(1)}%`;
+    t2.style.left = `${(b / c * 100).toFixed(1)}%`;
+    if (engine.level.endless) {
+      const next = this._endlessMilestone || 6000;
+      hint.textContent = `下个 +5 步 ${Math.max(0, next - engine.score)} 分`;
+    } else if (engine.level.timed) {
+      const next = this._timedMilestone || 5000;
+      hint.textContent = `下个 +10 秒 ${Math.max(0, next - engine.score)} 分`;
+    } else {
+      const next = engine.score < a ? { s: 1, t: a } : engine.score < b ? { s: 2, t: b } : engine.score < c ? { s: 3, t: c } : null;
+      hint.textContent = next ? `距 ${'★'.repeat(next.s)} 还差 ${next.t - engine.score}` : '🌟 三星达成';
+    }
+  }
+
+  updateEnergy(engine) {
+    const fill = this.el('energyFill');
+    const btn = this.el('btnStorm');
+    if (!fill || !btn || !engine) return;
+    const e = Math.max(0, Math.min(100, engine.energy || 0));
+    fill.style.width = `${e.toFixed(0)}%`;
+    const ready = engine.canStorm();
+    btn.disabled = !ready;
+    btn.classList.toggle('ready', ready);
+    btn.textContent = ready ? '🌟 释放风暴！' : `🌟 甜蜜能量 ${Math.floor(e)}%`;
+  }
+
+  updateAutoBar(state) {
+    const bar = this.el('autoBar');
+    if (!bar) return;
+    this.autoRunning = !!state?.running;
+    bar.classList.toggle('hidden', !this.autoRunning);
+    bar.classList.toggle('paused', !!state?.paused);
+    // 自动游玩时由状态条统一展示辅助状态，避免两条横幅重叠
+    const banner = this.el('assistBanner');
+    const showAssist = this.store.assistUnlocked && this.store.activeProfile?.assistEnabled;
+    banner?.classList.toggle('hidden', this.autoRunning || !showAssist);
+    if (!state?.running) return;
+    this.el('autoLabel').textContent = state.paused ? '⏸ 自动已暂停' : `🤖 自动游玩 ${state.speed}×`;
+    this.el('autoDetail').textContent = state.detail || '思考中…';
+    this.el('btnAutoPause').textContent = state.paused ? '▶' : '⏸';
+  }
+
+  showCombo(combo) {
+    const banner = this.el('comboBanner');
+    const texts = { 2: '漂亮连击 ×2', 3: '超赞连击 ×3', 4: '火力全开 ×4', 5: '无敌连锁 ×5' };
+    banner.textContent = texts[combo] || `神级连锁 ×${combo}!`;
+    banner.classList.toggle('mega', combo >= 4);
+    banner.classList.remove('show');
+    void banner.offsetWidth;
+    banner.classList.add('show');
+  }
+
+  showTip(text, ms = 4000) {
+    const el = this.el('stageTip');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(this._tipTimer);
+    this._tipTimer = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  // ---------- 开局目标 ----------
+  showIntro(level, profile) {
+    const rec = profile.levels[level.id];
+    return new Promise(resolve => {
+      const modal = this.openModal(`
+        <div class="intro-level-num">第 ${level.id} 关 · ${esc(level.chapter)}</div>
+        <div class="intro-title">${esc(level.name)}</div>
+        <div class="intro-card">
+          <div class="intro-row"><span>🎯 过关目标</span><span>📌 步数 <b>${level.moves}</b></span></div>
+          <div class="intro-goals">
+            ${level.goals.map(g => `<div class="intro-goal">${g.kind === 'collect'
+              ? `<span class="gem-dot" style="background:${GEM_TYPES[g.type].color}"></span>`
+              : GOAL_META[g.kind].icon} ${esc(goalText(g))}</div>`).join('')}
+          </div>
+          <div class="star-scale">
+            <span>★ ${level.starScores[0]}</span><span>★★ ${level.starScores[1]}</span><span>★★★ ${level.starScores[2]}</span>
+          </div>
+          ${rec?.bestScore ? `<div class="intro-row" style="font-size:12px;color:#8a6b82">历史最高 ${rec.bestScore} 分 · ${'★'.repeat(rec.stars)}${'☆'.repeat(3 - rec.stars)}</div>` : ''}
+        </div>
+        <div class="intro-tutorial">💡 ${esc(level.tutorial)}</div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="introBack">返回</button>
+          <button class="btn btn-primary" id="introGo">开始闯关 ▶</button>
+        </div>`, { dismissible: false });
+      modal.querySelector('#introBack').onclick = () => { this.closeModal(); resolve(false); };
+      modal.querySelector('#introGo').onclick = () => { this.closeModal(); resolve(true); };
+    });
+  }
+
+  // ---------- 结算 ----------
+  showResult({ win, level, score, stars, movesLeft, bonus, rewards, newAchievements, assistUsed, isLast, endless, timed, daily }) {
+    const achNames = (newAchievements || []).map(id => ACHIEVEMENTS.find(a => a.id === id)?.name).filter(Boolean);
+    const extraRewards = [];
+    if (endless || timed) {
+      if ((endless || timed).isBest) extraRewards.push('👑 刷新个人最高分！');
+      if ((endless || timed).rank > 0) extraRewards.push(`🏆 本地排行榜第 ${(endless || timed).rank} 名`);
+    }
+    if (daily?.isBest) extraRewards.push('📅 今日最佳成绩！');
+    const sub = endless ? '无尽挑战 · 本局得分'
+      : timed ? '限时冲刺 · 本局得分'
+        : level.daily ? esc(level.name)
+          : `第 ${level.id} 关 · ${esc(level.name)}`;
+    const html = `
+      <h2>${endless ? '♾️ 挑战结束！' : timed ? '⏱️ 时间到！' : win ? '🎉 闯关成功！' : '😢 步数用完啦'}</h2>
+      <p class="modal-sub">${sub} ${assistUsed ? '<span class="tag-assist">🛠 辅助成绩</span>' : ''}</p>
+      ${endless || timed
+        ? `<div style="text-align:center;font-size:48px;margin:6px 0">${(endless || timed).isBest ? '👑' : '🍬'}</div>`
+        : win ? `<div class="result-stars">${[1, 2, 3].map(i =>
+          `<span class="result-star ${i <= stars ? 'on' : ''}" style="animation-delay:${(i - 1) * 0.2}s">★</span>`).join('')}</div>`
+          : '<div style="text-align:center;font-size:54px;margin:10px 0">🍭</div>'}
+      <div class="result-score" id="resultScore">0</div>
+      ${win && bonus ? `<div style="text-align:center;font-size:12px;color:#8a6b82;margin-top:4px">剩余步数 +${bonus.movesBonus} · 特效糖 +${bonus.specialBonus}${bonus.cascadeBonus ? ` · 步数连锁 +${bonus.cascadeBonus}` : ''}</div>` : ''}
+      ${(rewards?.length || extraRewards.length || achNames.length) ? `
+        <div class="result-rewards">
+          <h4>🎁 本局收获</h4>
+          ${[...extraRewards, ...(rewards || [])].map(r => `<div class="reward-line"><span>${esc(r)}</span></div>`).join('')}
+          ${achNames.length ? `<div class="reward-line"><span>🏅 解锁成就：${esc(achNames.join('、'))}</span></div>` : ''}
+        </div>` : ''}
+      ${assistUsed ? '<div class="assist-note" style="text-align:center">🛠 本关使用了辅助能力，成绩已标记为辅助</div>' : ''}
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="resBack">关卡地图</button>
+        <button class="btn btn-ghost" id="resRetry">${endless || timed ? '再来一局' : level.daily ? '再试一次' : '再玩一次'}</button>
+        ${win && !isLast && !endless && !timed && !level.daily ? '<button class="btn btn-gold" id="resNext">下一关 ▶</button>' : ''}
+      </div>`;
+    const modal = this.openModal(html, { dismissible: false });
+    // 分数滚动动画
+    const el = modal.querySelector('#resultScore');
+    const start = performance.now();
+    const tick = (now) => {
+      const k = Math.min(1, (now - start) / 700);
+      el.textContent = Math.round(score * (1 - Math.pow(1 - k, 3))).toLocaleString();
+      if (k < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    modal.querySelector('#resBack').onclick = () => { this.closeModal(); this.cb.onBackToMap(); };
+    modal.querySelector('#resRetry').onclick = () => { this.closeModal(); this.cb.onRetry(); };
+    modal.querySelector('#resNext')?.addEventListener('click', () => { this.closeModal(); this.cb.onNextLevel(); });
+  }
+
+  // ---------- 暂停 / 设置 ----------
+  showPause(profile) {
+    const s = profile.settings;
+    const modal = this.openModal(`
+      <h2>⏸ 暂停一下</h2>
+      <p class="modal-sub">设置仅保存在当前玩家档案中</p>
+      <div class="toggle-row"><span>🔊 音效</span><div class="switch ${s.sfx ? 'on' : ''}" data-set="sfx"></div></div>
+      <div class="toggle-row"><span>🎵 背景音乐</span><div class="switch ${s.music ? 'on' : ''}" data-set="music"></div></div>
+      <div class="toggle-row"><span>📳 震动反馈</span><div class="switch ${s.vibration ? 'on' : ''}" data-set="vibration"></div></div>
+      ${this.store.assistUnlocked ? '<button class="btn btn-sm" id="pauseAssist" style="margin-top:12px;width:100%;background:#fff0c4;color:#8c5300;border:1px solid #ffc95c">🛠 辅助模式</button>' : ''}
+      <p class="assist-note" style="text-align:center;margin-top:10px">键盘快捷键：H 提示 · E 释放风暴 · R 重来 · Esc 暂停${this.store.assistUnlocked ? ' · Shift+A 自动游玩 · 空格暂停/继续' : ''}</p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="pauseRestart">重玩本关</button>
+        <button class="btn btn-primary" id="pauseResume">继续游戏</button>
+      </div>`);
+    modal.querySelectorAll('.switch').forEach(sw => sw.onclick = () => {
+      const key = sw.dataset.set;
+      const val = !this.store.activeProfile.settings[key];
+      this.cb.onToggleSetting(key, val);
+      sw.classList.toggle('on', val);
+    });
+    modal.querySelector('#pauseResume').onclick = () => { this.closeModal(); this.cb.onResume(); };
+    modal.querySelector('#pauseRestart').onclick = () => { this.closeModal(); this.cb.onRetry(); };
+    modal.querySelector('#pauseAssist')?.addEventListener('click', () => this.cb.onOpenAssist());
+  }
+
+  // ---------- 道具屋 ----------
+  showShop() {
+    const p = this.store.activeProfile;
+    const render = () => {
+      const modal = this.openModal(`
+        <h2>🎁 道具屋</h2>
+        <p class="star-wallet">当前星币 🪙 ${p.starCoins} · 通关与星级评价可获得星币</p>
+        <div class="shop-grid">
+          ${Object.values(ITEMS).map(it => `
+            <div class="shop-item">
+              <div class="si-top"><span class="si-ico">${it.icon}</span>
+                <div><div class="si-name">${it.name}</div><div class="si-own">已有 ${p.items[it.id] || 0}</div></div></div>
+              <p>${esc(it.desc)}</p>
+              <button class="btn btn-sm ${p.starCoins >= it.price ? 'btn-gold' : 'btn-ghost'}" data-buy="${it.id}" ${p.starCoins < it.price ? 'disabled' : ''}>🪙 ${it.price} 兑换</button>
+            </div>`).join('')}
+        </div>
+        <div class="modal-actions"><button class="btn btn-primary" id="shopClose">完成</button></div>`);
+      modal.querySelectorAll('[data-buy]').forEach(b => b.onclick = () => {
+        if (this.store.buyItem(b.dataset.buy)) {
+          this.cb.onSound('item');
+          this.toast('兑换成功！', 'gold');
+          render();
+        }
+      });
+      modal.querySelector('#shopClose').onclick = () => this.closeModal();
+    };
+    render();
+  }
+
+  showAchievements() {
+    const p = this.store.activeProfile;
+    const count = Object.keys(p.achievements).length;
+    this.openModal(`
+      <h2>🏅 成就殿堂</h2>
+      <p class="modal-sub">已解锁 ${count} / ${ACHIEVEMENTS.length}</p>
+      <div class="ach-list">
+        ${ACHIEVEMENTS.map(a => {
+          const got = !!p.achievements[a.id];
+          return `<div class="ach-item ${got ? '' : 'locked'}">
+            <span class="ach-ico">${a.icon}</span>
+            <div><strong>${esc(a.name)}</strong><small>${esc(a.desc)}</small></div>
+            <span class="ach-check">${got ? '✅' : '🔒'}</span>
+          </div>`;
+        }).join('')}
+      </div>
+      <div class="modal-actions"><button class="btn btn-primary" id="achClose">关闭</button></div>`)
+      .querySelector('#achClose').onclick = () => this.closeModal();
+  }
+
+  // ---------- 隐藏辅助面板 ----------
+  showAssistPanel({ inGame, enabled, levelId, auto, autoOptions }) {
+    const running = !!auto?.running;
+    const speeds = [1, 2, 4, 8];
+    const labels = { 1: '1× 观摩', 2: '2× 流畅', 4: '4× 极速', 8: '8× 闪通' };
+    const modal = this.openModal(`
+      <div class="assist-head">🛠 辅助模式 ${enabled ? '已开启' : '已关闭'}</div>
+      <p class="modal-sub">辅助能力仅修改本机数据；开启期间完成的关卡将永久标记为「辅助成绩」。</p>
+      <div class="assist-auto">
+        <div class="assist-auto-title">🤖 自动游玩 ${running ? `<span style="margin-left:auto;font-size:11px;color:#2b8ec7">运行中</span>` : ''}</div>
+        <div style="font-size:11px;font-weight:800;color:#5a7896">演出速度</div>
+        <div class="assist-seg">
+          ${speeds.map(s => `<button data-speed="${s}" class="${autoOptions.speed === s ? 'sel' : ''}">${labels[s]}</button>`).join('')}
+        </div>
+        <div class="assist-checks">
+          <label><input type="checkbox" id="asUseItems" ${autoOptions.useItems ? 'checked' : ''}> 允许使用道具</label>
+          <label><input type="checkbox" id="asChain" ${autoOptions.chain ? 'checked' : ''}> 连续闯关</label>
+        </div>
+        <button class="btn btn-auto btn-block ${running ? 'stop' : ''}" id="asAutoRun">
+          ${running ? '■ 停止自动游玩' : '▶ 开始自动游玩'}
+        </button>
+        <div class="assist-auto-desc">自动模拟每一步的连锁、特殊糖与障碍收益，选择最优交换或道具并自动执行。连续闯关会在结算后自动进入下一关或重试。</div>
+      </div>
+      <div class="assist-actions">
+        <button class="btn btn-ghost" id="asToggle">${enabled ? '关闭辅助模式' : '开启辅助模式'}</button>
+        ${inGame ? '<button class="btn btn-gold" id="asMoves">➕ 当前关卡 +10 步</button>' : ''}
+        <button class="btn btn-gold" id="asItems">🎁 补满全部道具（每项 9）</button>
+        <div>
+          <div style="font-size:13px;font-weight:900;margin-bottom:4px">⏩ 跳关（解锁并直接进入）</div>
+          <div class="assist-levels">${LEVELS.map(l => `<button class="assist-level-btn ${l.id === levelId && inGame ? 'cur' : ''}" data-jump="${l.id}">${l.id}</button>`).join('')}</div>
+        </div>
+      </div>
+      <p class="assist-note">触发方式：入口页标题连点 7 次，或键盘 ↑↑↓↓←→←→BA。此面板不会出现在常规界面中。</p>
+      <div class="modal-actions"><button class="btn btn-soft" id="asClose">关闭</button></div>`);
+    modal.querySelector('#asClose').onclick = () => this.closeModal();
+    modal.querySelector('#asToggle').onclick = () => { this.closeModal(); this.cb.onToggleAssist(!enabled); };
+    modal.querySelector('#asItems')?.addEventListener('click', () => {
+      this.cb.onAssistItems();
+      this.toast('🛠 辅助：全部道具已补满', 'assist');
+    });
+    modal.querySelector('#asMoves')?.addEventListener('click', () => {
+      this.closeModal();
+      this.cb.onAssistMoves();
+    });
+    modal.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => {
+      this.cb.onAutoOption('speed', Number(b.dataset.speed));
+      modal.querySelectorAll('[data-speed]').forEach(x => x.classList.remove('sel'));
+      b.classList.add('sel');
+    });
+    modal.querySelector('#asUseItems').onchange = e => this.cb.onAutoOption('useItems', e.target.checked);
+    modal.querySelector('#asChain').onchange = e => this.cb.onAutoOption('chain', e.target.checked);
+    modal.querySelector('#asAutoRun').onclick = () => {
+      this.closeModal();
+      this.cb.onAutoControl(running ? 'stop' : 'start');
+    };
+    modal.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => {
+      this.closeModal();
+      this.cb.onAssistJump(Number(b.dataset.jump));
+    });
+  }
+
+  // ---------- 无尽挑战入口 ----------
+  showEndlessBoard() {
+    const p = this.store.activeProfile;
+    const e = p.endless || { best: 0, runs: [] };
+    const medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣'];
+    const modal = this.openModal(`
+      <h2>♾️ 无尽挑战</h2>
+      <p class="modal-sub">没有终点，只有更高的分数。每 6000 分自动奖励 +5 步！</p>
+      <div class="endless-best">🏆 个人最高 ${e.best || 0} 分</div>
+      <div class="endless-rank">
+        ${e.runs?.length ? e.runs.map((r, i) => `
+          <div class="endless-row ${i === 0 ? 'top' : ''}">
+            <span class="rank-no">${medals[i] || i + 1}</span>
+            <span>${new Date(r.at).toLocaleDateString('zh-CN')}</span>
+            <span class="rank-score">${r.score.toLocaleString()}</span>
+          </div>`).join('') : '<div class="endless-empty">还没有挑战记录，来创下第一个纪录吧 ✨</div>'}
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="endlessClose">返回</button>
+        <button class="btn btn-primary" id="endlessGo">开始挑战 ▶</button>
+      </div>`);
+    modal.querySelector('#endlessClose').onclick = () => this.closeModal();
+    modal.querySelector('#endlessGo').onclick = () => { this.closeModal(); this.cb.onStartEndless(); };
+  }
+
+  // ---------- 限时冲刺入口 ----------
+  showTimedBoard() {
+    const p = this.store.activeProfile;
+    const t = p.timed || { best: 0, runs: [] };
+    const medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣'];
+    const modal = this.openModal(`
+      <h2>⏱ 限时冲刺</h2>
+      <p class="modal-sub">60 秒争分夺秒，每满 5000 分自动奖励 +10 秒！</p>
+      <div class="endless-best">🏆 个人最高 ${t.best || 0} 分</div>
+      <div class="endless-rank">
+        ${t.runs?.length ? t.runs.map((r, i) => `
+          <div class="endless-row ${i === 0 ? 'top' : ''}">
+            <span class="rank-no">${medals[i] || i + 1}</span>
+            <span>${new Date(r.at).toLocaleDateString('zh-CN')}</span>
+            <span class="rank-score">${r.score.toLocaleString()}</span>
+          </div>`).join('') : '<div class="endless-empty">还没有挑战记录，来创下第一个纪录吧 ✨</div>'}
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="timedClose">返回</button>
+        <button class="btn btn-primary" id="timedGo">开始冲刺 ▶</button>
+      </div>`);
+    modal.querySelector('#timedClose').onclick = () => this.closeModal();
+    modal.querySelector('#timedGo').onclick = () => { this.closeModal(); this.cb.onStartTimed(); };
+  }
+
+  // ---------- 每日挑战入口 ----------
+  showDailyBoard(dateKey, rec, level) {
+    const modal = this.openModal(`
+      <h2>📅 每日挑战</h2>
+      <p class="modal-sub">每天 0 点更新，所有玩家挑战同一关，做本地每日记录。</p>
+      <div class="mode-cards">
+        <div class="mode-card"><strong>今日日期</strong><small>${esc(dateKey)}</small></div>
+        <div class="mode-card"><strong>今日目标</strong><small>${esc(level.goals.map(goalText).join(' · '))}</small></div>
+      </div>
+      <div class="endless-best">${rec?.score ? `🏆 今日最佳 ${rec.score} 分 · ${'★'.repeat(rec.stars)}${'☆'.repeat(3 - rec.stars)}` : '✨ 今日尚未挑战'}</div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="dailyClose">返回</button>
+        <button class="btn btn-primary" id="dailyGo">${rec?.score ? '再次挑战 ▶' : '开始挑战 ▶'}</button>
+      </div>`);
+    modal.querySelector('#dailyClose').onclick = () => this.closeModal();
+    modal.querySelector('#dailyGo').onclick = () => { this.closeModal(); this.cb.onStartDaily(); };
+  }
+
+  // ---------- 玩法图鉴 ----------
+  showGuide() {
+    const items = [
+      ['⚡', '直线消除', '4 颗同色连成一线，消除整行或整列'],
+      ['💥', '爆炸糖', 'L / T 形 5 连，炸开周围 3×3 区域'],
+      ['🌈', '彩虹糖', '直线 5 连，与任意糖交换清空全场同色'],
+      ['✨', '组合技', '两颗特效糖交换可触发十字、宽十字、大爆炸与全屏连锁'],
+      ['🧪', '毒液', '每步向周围蔓延，消除其上糖果即可净化，切勿拖延'],
+      ['🌀', '传送门', '糖果落入 A/B 或 C/D 会瞬移到另一端，制造跨区连锁'],
+      ['🫧', '泡泡', '包裹糖果无法移动，在旁边消除 1 次即可戳破'],
+      ['🎁', '礼盒', '在旁边消除 2 次拆开，爆出随机特效糖'],
+      ['➡️', '传送带', '每步把整行糖果朝箭头方向推动一格'],
+      ['🌟', '甜蜜能量', '消除积攒能量，满 100% 点击释放全屏风暴，不耗步数'],
+      ['🧹', '全屏清扫', '道具：一次扫清全场糖果与一层障碍，不耗步数'],
+      ['🍬', '剩余步数爆破', '通关后剩余步数自动变为特效糖依次引爆，冲刺三星'],
+    ];
+    this.openModal(`
+      <h2>📖 玩法图鉴</h2>
+      <p class="modal-sub">《开心消消乐》风格的经典机制与进阶组合，全部收录</p>
+      <div class="guide-grid">
+        ${items.map(([ico, name, desc]) => `
+          <div class="guide-item"><span class="guide-ico">${ico}</span>
+            <div><strong>${name}</strong><small>${desc}</small></div></div>`).join('')}
+      </div>
+      <div class="modal-actions"><button class="btn btn-primary" id="guideClose">明白了</button></div>`)
+      .querySelector('#guideClose').onclick = () => this.closeModal();
+  }
+}

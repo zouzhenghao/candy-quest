@@ -1,0 +1,11 @@
+{
+  "name": "candy-quest",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "糖果奇缘 — 纯静态高品质三消闯关游戏（21 关 · 毒液/传送门/气泡/礼盒/传送带 · 限时/每日/无尽模式）",
+  "scripts": {
+    "test": "node tests/logic.test.mjs",
+    "test:e2e": "node tests/e2e.mjs"
+  }
+}

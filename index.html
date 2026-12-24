@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#ff7aa2">
+  <meta name="description" content="糖果奇缘 — 纯静态高品质三消闯关游戏，支持多玩家本地存档、特殊糖果、障碍机制与丰富特效。">
+  <title>糖果奇缘 · 三消乐园</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="apple-touch-icon" href="./assets/app-icon.svg">
+  <link rel="manifest" href="./site.webmanifest">
+  <link rel="stylesheet" href="./styles/main.css">
+</head>
+<body>
+  <div id="app">
+    <div class="bg-decor" id="bgDecor" aria-hidden="true"></div>
+
+    <!-- ================= 入口：玩家档案 ================= -->
+    <section id="screen-profiles" class="screen active">
+      <div class="profiles-wrap">
+        <header class="hero">
+          <div class="hero-badge">✨ 纯静态 · 本地存档</div>
+          <div class="logo-hit" id="logoHit" title="糖果奇缘">
+            <div class="logo-gems" aria-hidden="true">
+              <span class="logo-gem g0"></span><span class="logo-gem g1"></span>
+              <span class="logo-gem g2"></span><span class="logo-gem g3"></span>
+              <span class="logo-gem g4"></span>
+            </div>
+            <h1 class="logo-title">糖果奇缘</h1>
+            <p class="logo-sub">CANDY QUEST · 甜蜜三消大冒险</p>
+          </div>
+        </header>
+
+        <div class="profile-panel glass">
+          <div class="panel-head">
+            <h2>选择玩家</h2>
+            <div class="head-actions">
+              <button class="icon-btn" id="btnGlobalSound" title="音效开关" aria-label="音效开关">🔊</button>
+            </div>
+          </div>
+          <div class="profile-list" id="profileList"></div>
+          <button class="btn btn-primary btn-block" id="btnNewProfile">＋ 新建玩家档案</button>
+        </div>
+
+        <footer class="foot-note">进度、道具、成就与音效设置均保存在本机浏览器 · 无需联网与登录</footer>
+      </div>
+    </section>
+
+    <!-- ================= 关卡地图 ================= -->
+    <section id="screen-map" class="screen">
+      <div class="map-wrap">
+        <header class="topbar">
+          <button class="icon-btn" id="btnMapBack" aria-label="返回玩家选择">←</button>
+          <div class="topbar-title">
+            <span id="mapProfileName">玩家</span>
+            <small id="mapProfileStars">⭐ 0</small>
+          </div>
+          <div class="topbar-actions">
+            <button class="icon-btn" id="btnMapSound" title="音效开关" aria-label="音效开关">🔊</button>
+          </div>
+        </header>
+
+        <div class="map-banner glass" id="mapBanner">
+          <div class="map-banner-left">
+            <h2>甜蜜旅程</h2>
+            <p id="mapProgressText">已通关 0 / 21 关</p>
+          </div>
+          <div class="map-banner-right">
+            <button class="btn btn-soft" id="btnDaily">📅 每日挑战</button>
+            <button class="btn btn-soft" id="btnTimed">⏱ 限时冲刺</button>
+            <button class="btn btn-soft" id="btnEndless">♾ 无尽挑战</button>
+            <button class="btn btn-soft" id="btnGuide">📖 玩法图鉴</button>
+            <button class="btn btn-soft" id="btnShop">🎁 道具屋</button>
+            <button class="btn btn-soft" id="btnAchievements">🏅 成就</button>
+          </div>
+        </div>
+
+        <div class="level-grid" id="levelGrid"></div>
+
+        <div class="map-footer">
+          <button class="btn btn-ghost" id="btnSwitchProfile">切换玩家</button>
+          <span class="assist-slot" id="assistSlot"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 游戏主界面 ================= -->
+    <section id="screen-game" class="screen">
+      <div class="game-wrap">
+        <header class="game-top">
+          <div class="game-top-row">
+            <button class="icon-btn" id="btnGameBack" aria-label="返回关卡">←</button>
+            <div class="level-heading">
+              <span class="level-num" id="gameLevelNum">第 1 关</span>
+              <strong id="gameLevelName">糖果初遇</strong>
+            </div>
+            <div class="game-top-right">
+              <span class="assist-chip hidden" id="gameAssistChip">🛠 辅助</span>
+              <button class="icon-btn" id="btnGameSound" title="音效开关" aria-label="音效开关">🔊</button>
+              <button class="icon-btn" id="btnGameMenu" title="暂停" aria-label="暂停">⏸</button>
+            </div>
+          </div>
+          <div class="game-stats">
+            <div class="stat-box moves-box" id="movesBox">
+              <span class="stat-label">剩余步数</span>
+              <span class="stat-value" id="gameMoves">22</span>
+            </div>
+            <div class="stat-box score-box">
+              <span class="stat-label">当前得分</span>
+              <span class="stat-value" id="gameScore">0</span>
+            </div>
+          </div>
+          <div class="goal-bar" id="goalBar"></div>
+          <div class="star-progress" id="starProgress" title="星级进度">
+            <div class="star-bar"><div class="star-fill" id="starFill"></div>
+              <span class="star-tick" id="starTick1"></span><span class="star-tick" id="starTick2"></span>
+            </div>
+            <span class="star-hint" id="starHint">★ 冲刺星级</span>
+          </div>
+          <div class="energy-row" id="energyRow">
+            <div class="energy-track"><div class="energy-fill" id="energyFill"></div></div>
+            <button class="energy-btn" id="btnStorm" disabled>🌟 甜蜜风暴</button>
+          </div>
+        </header>
+
+        <main class="board-stage" id="boardStage">
+          <canvas id="boardCanvas" aria-label="三消棋盘"></canvas>
+          <div class="combo-banner" id="comboBanner" aria-live="polite"></div>
+          <div class="stage-tip" id="stageTip"></div>
+          <div class="assist-banner hidden" id="assistBanner">🛠 辅助模式已开启 · 本关成绩将标记为辅助</div>
+          <div class="auto-bar hidden" id="autoBar">
+            <span class="auto-dot"></span>
+            <span class="auto-label" id="autoLabel">🤖 自动游玩</span>
+            <span class="auto-detail" id="autoDetail">准备中…</span>
+            <button class="auto-btn" id="btnAutoPause" title="暂停 / 继续自动游玩">⏸</button>
+            <button class="auto-btn" id="btnAutoStop" title="停止自动游玩">✕</button>
+          </div>
+        </main>
+
+        <footer class="game-bottom">
+          <div class="item-bar" id="itemBar"></div>
+          <div class="bottom-tools">
+            <button class="btn btn-tool" id="btnHint">💡 提示</button>
+            <button class="btn btn-tool" id="btnRestart">🔄 重来</button>
+          </div>
+        </footer>
+      </div>
+    </section>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" aria-live="polite"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

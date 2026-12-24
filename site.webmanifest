@@ -1,0 +1,12 @@
+{
+  "name": "糖果奇缘 · 三消乐园",
+  "short_name": "糖果奇缘",
+  "description": "纯静态高品质三消闯关游戏",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#fff0f5",
+  "theme_color": "#ff7aa2",
+  "icons": [
+    { "src": "./assets/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
