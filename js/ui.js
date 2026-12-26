@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 界面渲染与弹层管理
 // ============================================================
-import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, goalText } from './config.js';
+import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, LIMIT, goalText } from './config.js';
 
 const THEME_ACCENTS = {
   meadow: '#ff7aa2', ice: '#4cc9f0', garden: '#52d681',
@@ -228,8 +228,10 @@ export class UI {
   }
 
   updateHUD(engine, profile) {
-    this.el('gameLevelNum').textContent = engine.level.turing
-      ? `🤖 图灵试炼 ${engine.level.turingStage + 1} / ${TURING.stages.length} · AI 级难度`
+    this.el('gameLevelNum').textContent = engine.level.limit
+      ? `🔥 AI 极限突破 ${engine.level.custom ? '· 自定义' : `${engine.level.limitStage + 1} / ${LIMIT.stages.length}`} · 零道具唯一解`
+      : engine.level.turing
+        ? `🤖 图灵试炼 ${engine.level.turingStage + 1} / ${TURING.stages.length} · AI 级难度`
       : engine.level.endless
         ? '♾ 无尽挑战 · 冲刺最高分'
         : engine.level.timed
@@ -261,7 +263,9 @@ export class UI {
       chip.onclick = () => this.cb.onOpenAssist();
       chip.style.cursor = 'pointer';
     }
-    // 图灵试炼：禁用道具与提示，人类与 AI 在完全相同的零道具条件下比较推演能力
+    // 图灵试炼 / AI 极限：禁用提示与风暴，人类与 AI 在完全相同的零道具条件下比较推演能力
+    const turingChip = this.el('gameTuringChip');
+    if (turingChip && isTuring) turingChip.textContent = engine.level.limit ? '🔥 AI 极限' : '🤖 AI 级难度';
     this.el('gameTuringChip')?.classList.toggle('hidden', !isTuring);
     this.el('itemBar')?.classList.toggle('hidden', isTuring);
     this.el('turingBottom')?.classList.toggle('hidden', !isTuring);
@@ -693,18 +697,133 @@ export class UI {
     modal.querySelector('#tuReplay').onclick = () => { this.closeModal(); this.cb.onStartTuring(selected, true); };
   }
 
+  // ---------- AI 极限突破：零道具 · 唯一突破口入口 ----------
+  showLimitBoard() {
+    const p = this.store.activeProfile;
+    const rec = p?.limit || {};
+    let selected = LIMIT.stages.findIndex((_, i) => !rec[i]?.aiSolved);
+    if (selected < 0) selected = 0;
+    const html = `
+      <h2>🔥 AI 极限突破</h2>
+      <p class="modal-sub">零道具 · 5 步 · 唯一突破口 · AI 必须反复迭代重算</p>
+      <div class="limit-hero">
+        <strong>和「图灵试炼」有什么不同？</strong>
+        <p>图灵试炼让 AI 向前看 3 步；这里把道具压到 <b>0</b>、步数压到 <b>5</b>，随机走法、提示走法、单步贪心、甚至 3 步浅前瞻全部 0 通关。AI 必须在同一局面上<b>连续加深到 4 层、逐轮推翻上一轮首选、回退重算</b>，再对全部合法起手逐一做反事实检验，才能锁定那条唯一能通关的突破口。回放默认 <b>0.1× 超慢分镜</b>，把每一轮的计算过程放给你看。</p>
+        <div class="limit-stat"><span>🎯 唯一突破口</span><span>🔁 迭代加深 + 回退重算</span><span>🎬 0.05×~1× 超慢放</span><span>🗺 轨迹可开关</span></div>
+      </div>
+      ${LIMIT.stages.map((s, i) => {
+        const r = rec[i] || {};
+        return `<div class="turing-stage-card ${i === selected ? 'sel' : ''}" data-limit-stage="${i}">
+          <div class="turing-stage-no" style="background:linear-gradient(135deg,#7a2140,#ff9f43)">${i + 1}</div>
+          <div class="turing-stage-info">
+            <strong>${esc(s.name)}</strong>
+            <small>${esc(s.subtitle)} · ${s.moves} 步 · 道具 0 · ${s.goals.map(goalText).join(' / ')}</small>
+          </div>
+          <div class="turing-stage-badges">
+            <span class="turing-badge-ai">${r.aiSolved ? `🤖 已破局 ${r.aiBest}` : '🤖 待破局'}</span>
+            <span class="turing-badge-human">${r.humanWins ? `👤 人类通关 ${r.humanWins} 次` : r.humanBest ? `👤 最佳 ${r.humanBest}` : '👤 未通关'}</span>
+          </div>
+        </div>`;
+      }).join('')}
+      <div class="limit-mode-actions">
+        <button class="btn btn-primary" id="liManual">✊ 手动挑战</button>
+        <button class="btn btn-turing-go" id="liReplay">🎬 看 AI 反复计算</button>
+        <button class="btn btn-soft" id="liCustom">⚙️ 自定义极限</button>
+      </div>
+      <div class="modal-actions"><button class="btn btn-soft" id="liClose">返回</button></div>`;
+    const modal = this.openModal(html);
+    modal.querySelectorAll('[data-limit-stage]').forEach(card => card.onclick = () => {
+      selected = Number(card.dataset.limitStage);
+      modal.querySelectorAll('[data-limit-stage]').forEach(c => c.classList.remove('sel'));
+      card.classList.add('sel');
+    });
+    modal.querySelector('#liClose').onclick = () => this.closeModal();
+    modal.querySelector('#liManual').onclick = () => { this.closeModal(); this.cb.onStartLimit(selected, false); };
+    modal.querySelector('#liReplay').onclick = () => { this.closeModal(); this.cb.onStartLimit(selected, true); };
+    modal.querySelector('#liCustom').onclick = () => { this.closeModal(); this.cb.onOpenLimitCustom(); };
+  }
+
+  // ---------- 自定义极限模式（步数 / 道具配额 / 目标强度 / AI 算力 / 回放与轨迹） ----------
+  showLimitCustom(opts = {}) {
+    const o = { ...LIMIT.defaultOptions, ...opts };
+    const html = `
+      <h2>⚙️ 自定义 AI 极限模式</h2>
+      <p class="modal-sub">自己设定苛刻条件，看 AI 反复推演能打到什么极限</p>
+      <div class="limit-options">
+        <div class="limit-opt-group">
+          <h4>🎮 关卡条件</h4>
+          <label class="opt-row">可用步数 <input type="range" id="lcMoves" min="3" max="10" step="1" value="${o.moves}"><b id="lcMovesVal">${o.moves} 步</b></label>
+          <label class="opt-row">道具配额 <select id="lcItems"><option value="0" ${o.itemQuota === 0 ? 'selected' : ''}>0（零道具 · 纯推演）</option><option value="1" ${o.itemQuota === 1 ? 'selected' : ''}>1（仅 1 件）</option><option value="2" ${o.itemQuota === 2 ? 'selected' : ''}>2（极少）</option></select></label>
+          <label class="opt-row">目标强度 <select id="lcScale"><option value="0.75" ${o.goalScale === 0.75 ? 'selected' : ''}>×0.75 宽松</option><option value="0.9" ${o.goalScale === 0.9 ? 'selected' : ''}>×0.9 标准</option><option value="1" ${o.goalScale === 1 ? 'selected' : ''}>×1.0 极限</option><option value="1.15" ${o.goalScale === 1.15 ? 'selected' : ''}>×1.15 超极限</option><option value="1.3" ${o.goalScale === 1.3 ? 'selected' : ''}>×1.3 未知领域</option></select></label>
+          <label class="opt-row">棋盘变体 <input type="number" id="lcSeed" min="0" max="99" value="${o.seedOffset || 0}"></label>
+        </div>
+        <div class="limit-opt-group">
+          <h4>🧠 AI 推演算力</h4>
+          <label class="opt-row">最大前瞻深度 <select id="lcDepth"><option value="3" ${o.depth === 3 ? 'selected' : ''}>3 层（浅）</option><option value="4" ${o.depth === 4 ? 'selected' : ''}>4 层（极限）</option><option value="5" ${o.depth === 5 ? 'selected' : ''}>5 层（深潜）</option></select></label>
+          <label class="opt-row">反复计算轮数 <select id="lcRounds"><option value="2" ${o.rounds === 2 ? 'selected' : ''}>2 轮</option><option value="3" ${o.rounds === 3 ? 'selected' : ''}>3 轮</option><option value="4" ${o.rounds === 4 ? 'selected' : ''}>4 轮</option></select></label>
+        </div>
+        <div class="limit-opt-group">
+          <h4>🎬 慢动作与显示</h4>
+          <label class="opt-row">回放倍速 <select id="lcSpeed">
+            <option value="0.05" ${o.speed === 0.05 ? 'selected' : ''}>0.05×（极慢分镜）</option>
+            <option value="0.1" ${o.speed === 0.1 ? 'selected' : ''}>0.1×（超慢）</option>
+            <option value="0.25" ${o.speed === 0.25 ? 'selected' : ''}>0.25×</option>
+            <option value="0.5" ${o.speed === 0.5 ? 'selected' : ''}>0.5×</option>
+            <option value="1" ${o.speed === 1 ? 'selected' : ''}>1×</option>
+          </select></label>
+          <label class="opt-row">每轮思考停顿 <input type="range" id="lcThink" min="300" max="3000" step="100" value="${o.thinkMs}"><b id="lcThinkVal">${o.thinkMs}ms</b></label>
+          <label class="opt-check"><input type="checkbox" id="lcTrace" ${o.showTrajectory ? 'checked' : ''}> 显示 AI 推演轨迹（突破口 / 候选连线 / 后续路线）</label>
+          <label class="opt-check"><input type="checkbox" id="lcCompute" ${o.showComputation ? 'checked' : ''}> 显示逐轮反复计算日志</label>
+          <label class="opt-check"><input type="checkbox" id="lcCands" ${o.showCandidates ? 'checked' : ''}> 显示候选对比与淘汰原因</label>
+          <label class="opt-check"><input type="checkbox" id="lcStep" ${o.stepMode ? 'checked' : ''}> 逐帧单步模式（每步点 ▶| 才推进）</label>
+        </div>
+      </div>
+      <p class="modal-sub" style="font-size:10px">注：AI 始终零道具纯推演，道具配额仅给人类使用；设置会保存在当前玩家档案，刷新后依旧生效。</p>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="lcReset">恢复默认</button>
+        <button class="btn btn-primary" id="lcSave">保存设置</button>
+        <button class="btn btn-turing-go" id="lcStart">🎬 生成并开始</button>
+      </div>`;
+    const modal = this.openModal(html);
+    const read = () => ({
+      moves: Number(modal.querySelector('#lcMoves').value),
+      itemQuota: Number(modal.querySelector('#lcItems').value),
+      goalScale: Number(modal.querySelector('#lcScale').value),
+      seedOffset: Number(modal.querySelector('#lcSeed').value) || 0,
+      depth: Number(modal.querySelector('#lcDepth').value),
+      rounds: Number(modal.querySelector('#lcRounds').value),
+      speed: Number(modal.querySelector('#lcSpeed').value),
+      thinkMs: Number(modal.querySelector('#lcThink').value),
+      showTrajectory: modal.querySelector('#lcTrace').checked,
+      showComputation: modal.querySelector('#lcCompute').checked,
+      showCandidates: modal.querySelector('#lcCands').checked,
+      stepMode: modal.querySelector('#lcStep').checked,
+    });
+    modal.querySelector('#lcMoves').oninput = e => { modal.querySelector('#lcMovesVal').textContent = `${e.target.value} 步`; };
+    modal.querySelector('#lcThink').oninput = e => { modal.querySelector('#lcThinkVal').textContent = `${e.target.value}ms`; };
+    modal.querySelector('#lcSave').onclick = () => { this.cb.onSaveLimitOptions(read(), false); this.closeModal(); this.toast('自定义设置已保存'); };
+    modal.querySelector('#lcReset').onclick = () => { this.closeModal(); this.showLimitCustom(LIMIT.defaultOptions); };
+    modal.querySelector('#lcStart').onclick = () => { const v = read(); this.cb.onSaveLimitOptions(v, true); this.closeModal(); };
+  }
+
   // ---------- AI 逐步战术解说 ----------
-  renderTuringNarration(analysis, pending = false) {
+  renderTuringNarration(analysis, pending = false, options = {}) {
     const box = this.el('aiNarration');
     if (!box) return;
     if (!analysis) { box.classList.add('hidden'); return; }
     const e = analysis.explanation;
-    const cands = (analysis.candidates || []).map(c =>
-      `<span class="ai-cand ${c.label === analysis.chosenLabel ? 'pick' : ''}">${esc(c.label)} ${c.win ? '✓通关' : `+${c.gain}`}</span>`).join('');
+    const showCands = options.showCandidates !== false;
+    const cands = showCands ? (analysis.candidates || []).map(c =>
+      `<span class="ai-cand ${c.label === analysis.chosenLabel ? 'pick' : ''}">${esc(c.label)} ${c.win ? '✓通关' : `+${c.gain}`}</span>`).join('') : '';
+    const meta = pending ? '推演中…'
+      : analysis.extreme
+        ? `${analysis.iterations} 轮迭代 · ${analysis.rollbacks} 次回退 · ${e.nodes} 分支 · 可行度 ${analysis.feasibility}%`
+        : `前瞻 ${e.depth} 层 · ${e.nodes} 分支 · 可行度 ${analysis.feasibility}%`;
+    const badge = analysis.uniqueBreakthrough ? '<span class="ai-breakthrough">★ 唯一突破口</span>' : '';
     box.innerHTML = `
       <div class="ai-nar-head">
-        <span class="ai-method">${esc(e.method)}</span>
-        <span class="ai-meta">${pending ? '推演中…' : `前瞻 ${e.depth} 层 · ${e.nodes} 分支 · 可行度 ${analysis.feasibility}%`}</span>
+        <span class="ai-method">${esc(e.method)}</span>${badge}
+        <span class="ai-meta">${esc(meta)}</span>
       </div>
       <div class="ai-headline">${esc(pending ? `AI 正在推演：${e.headline}` : e.headline)}</div>
       <div class="ai-why">${esc(e.why)}</div>
@@ -715,8 +834,31 @@ export class UI {
     box.classList.remove('hidden');
   }
 
+  renderComputeLog(analysis, activeIndex = 0, options = {}) {
+    const box = this.el('aiComputeLog');
+    if (!box) return;
+    const log = analysis?.computationLog || [];
+    if (!log.length || options.showComputation === false) { box.classList.add('hidden'); return; }
+    const rows = log.map((l, i) => `
+      <div class="compute-row ${i === activeIndex ? 'active' : ''} ${l.rollback ? 'rollback' : ''} ${l.probe ? 'probe' : ''}">
+        <b>${esc(l.headline)}</b>
+        <small>${esc(l.detail)}</small>
+      </div>`).join('');
+    box.innerHTML = `
+      <div class="ai-compute-head">🧮 AI 反复计算 · 第 ${Math.min(activeIndex + 1, log.length)} / ${log.length} 镜头
+        <span class="ai-meta">累计 ${(analysis.totalNodes || analysis.nodes || 0).toLocaleString()} 分支 · 回退 ${analysis.rollbacks || 0} 次</span>
+      </div>${rows}`;
+    box.classList.remove('hidden');
+    box.querySelector('.compute-row.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  hideComputeLog() {
+    this.el('aiComputeLog')?.classList.add('hidden');
+  }
+
   hideTuringNarration() {
     this.el('aiNarration')?.classList.add('hidden');
+    this.hideComputeLog();
   }
 
   updateReplayBar(state) {
@@ -728,14 +870,22 @@ export class UI {
       b.classList.toggle('sel', Number(b.dataset.replaySpeed) === state.speed);
     });
     this.el('btnReplayPause').textContent = state.paused ? '▶' : '⏸';
+    this.el('btnReplayTrace')?.classList.toggle('on', state.showTrajectory !== false);
+    this.el('btnReplayStep')?.classList.toggle('step-on', !!state.stepMode);
+    const tag = bar.querySelector('.replay-tag');
+    if (tag) tag.textContent = state.kind === 'limit' ? '🔥 AI 极限超慢分镜' : '🎬 AI 慢动作破局';
   }
 
   // ---------- AI 慢动作破局后的战术复盘 ----------
   showTuringReplayReview({ level, human, ai, summary, records }) {
+    const isLimit = !!level.limit;
     const stepHtml = (records || []).map(r => {
       const e = r.explanation;
+      const extra = isLimit
+        ? ` <span style="color:#7a4fd8">↻ 迭代 ${r.iterations || 0} / 回退 ${r.rollbacks || 0}</span>${r.uniqueBreakthrough ? ' <span style="color:#d97706">★ 唯一突破口</span>' : ''}`
+        : '';
       return `<div class="review-step">
-        <b>第 ${r.step} 步 · ${esc(e.method)}</b>${e.divergence ? ' <span style="color:#d54d82">↗ 主动改道</span>' : ''}
+        <b>第 ${r.step} 步 · ${esc(e.method)}</b>${e.divergence ? ' <span style="color:#d54d82">↗ 主动改道</span>' : ''}${extra}
         <div>${esc(e.headline)}</div>
         <small>${esc(e.effect)}</small>
       </div>`;
@@ -743,8 +893,9 @@ export class UI {
     const badges = (summary.methods || []).map(m =>
       `<span class="ai-cand pick" style="margin:2px">${esc(m.name)} ×${m.count}</span>`).join('');
     const html = `
-      <h2>🎬 AI 慢动作破局完成</h2>
-      <p class="modal-sub">第 ${level.turingStage + 1} 关 · ${esc(level.name)} · 人类 vs AI 同棋盘对照</p>
+      <h2>${isLimit ? '🔥 AI 极限破局完成' : '🎬 AI 慢动作破局完成'}</h2>
+      <p class="modal-sub">${level.custom ? '自定义极限棋盘' : `第 ${level.turingStage + 1} 关`} · ${esc(level.name)} · 人类 vs AI 同棋盘对照</p>
+      ${isLimit ? `<div class="limit-hero" style="margin:0 0 8px"><strong>AI 到底算了多少次？</strong><p>迭代加深 <b>${summary.totalIterations}</b> 轮 · 回退重算 <b>${summary.totalRollbacks}</b> 次 · 累计推演 <b>${(summary.totalComputations || summary.totalNodes).toLocaleString()}</b> 个分支 · 唯一突破口 <b>${summary.uniqueSteps}</b> 步</p></div>` : ''}
       <div class="review-score-row">
         <div class="review-score-box">
           <strong>👤 人类本局</strong>
@@ -759,34 +910,49 @@ export class UI {
       </div>
       <div style="text-align:left;margin:6px 0"><span style="font-size:11px;font-weight:900;color:#5a4a8a">AI 使用的战术：</span>${badges}</div>
       <div class="review-steps">${stepHtml}</div>
-      <div class="review-note"><b>为什么人类做不到：</b>${esc(summary.verdict)}</div>
+      <div class="review-note"><b>${isLimit ? '为什么人类绝对达不到' : '为什么人类做不到'}：</b>${esc(summary.verdict)}</div>
       <div class="review-note"><b>AI 靠什么分析：</b>${esc(summary.tech)}</div>
       <div class="modal-actions">
         <button class="btn btn-soft" id="rvMap">关卡地图</button>
         <button class="btn btn-ghost" id="rvRetry">✊ 我再试一次</button>
-        ${level.turingStage + 1 < TURING.stages.length ? '<button class="btn btn-turing-go" id="rvNext">下一试炼 ▶</button>' : ''}
+        ${isLimit
+          ? '<button class="btn btn-soft" id="rvCustom">⚙️ 自定义</button>'
+          : ''}
+        ${!level.custom && (isLimit ? level.turingStage + 1 < LIMIT.stages.length : level.turingStage + 1 < TURING.stages.length)
+          ? '<button class="btn btn-turing-go" id="rvNext">下一关 ▶</button>' : ''}
       </div>`;
     const modal = this.openModal(html, { dismissible: false });
+    const start = (replay, stage) => {
+      this.closeModal();
+      if (isLimit) this.cb.onStartLimit(stage, replay);
+      else this.cb.onStartTuring(stage, replay);
+    };
     modal.querySelector('#rvMap').onclick = () => { this.closeModal(); this.cb.onBackToMap(); };
-    modal.querySelector('#rvRetry').onclick = () => { this.closeModal(); this.cb.onStartTuring(level.turingStage, false); };
-    modal.querySelector('#rvNext')?.addEventListener('click', () => {
-      this.closeModal(); this.cb.onStartTuring(level.turingStage + 1, true);
+    modal.querySelector('#rvRetry').onclick = () => start(false, level.turingStage);
+    modal.querySelector('#rvCustom')?.addEventListener('click', () => {
+      this.closeModal(); this.cb.onOpenLimitCustom();
     });
+    modal.querySelector('#rvNext')?.addEventListener('click', () => start(true, level.turingStage + 1));
   }
 
   showTuringHumanWin({ level, score, aiBest }) {
+    const isLimit = !!level.limit;
     const html = `
-      <h2>🏆 人类攻克图灵试炼！</h2>
+      <h2>🏆 人类攻克${isLimit ? 'AI 极限突破' : '图灵试炼'}！</h2>
       <p class="modal-sub">第 ${level.turingStage + 1} 关 · ${esc(level.name)} · 零道具纯推演</p>
       <div class="result-stars"><span class="result-star on">★</span><span class="result-star on">★</span><span class="result-star on">★</span></div>
       <div class="result-score">${score}</div>
-      <div class="review-note" style="margin-top:10px">你完成了连单步贪心 AI 都过不去的极限关卡${aiBest ? `，本关 AI 求解成绩为 ${aiBest} 分` : ''}。想看看深度 AI 会怎么走？可以播放 0.5× 慢动作对照路线。</div>
+      <div class="review-note" style="margin-top:10px">你完成了连单步贪心与 3 步浅前瞻都过不去的极限关卡${aiBest ? `，本关 AI 求解成绩为 ${aiBest} 分` : ''}。想看看 AI 反复计算后会怎么走？可以播放超慢分镜对照路线。</div>
       <div class="modal-actions">
         <button class="btn btn-soft" id="hwMap">关卡地图</button>
         <button class="btn btn-turing-go" id="hwAI">🎬 看 AI 怎么过</button>
       </div>`;
     const modal = this.openModal(html, { dismissible: false });
     modal.querySelector('#hwMap').onclick = () => { this.closeModal(); this.cb.onBackToMap(); };
-    modal.querySelector('#hwAI').onclick = () => { this.closeModal(); this.cb.onStartTuring(level.turingStage, true); };
+    modal.querySelector('#hwAI').onclick = () => {
+      this.closeModal();
+      if (isLimit) this.cb.onStartLimit(level.turingStage, true);
+      else this.cb.onStartTuring(level.turingStage, true);
+    };
   }
 }

@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 主控制器
 // ============================================================
-import { LEVELS, ITEMS, SPECIAL, ENDLESS, TIMED, TURING, makeEndlessLevel, makeTimedLevel, makeDailyLevel, makeTuringLevel, todayKey } from './config.js';
+import { LEVELS, ITEMS, SPECIAL, ENDLESS, TIMED, TURING, LIMIT, makeEndlessLevel, makeTimedLevel, makeDailyLevel, makeTuringLevel, makeLimitLevel, todayKey } from './config.js';
 import { BoardEngine } from './board.js';
 import { AudioEngine } from './audio.js';
 import { Effects } from './effects.js';
@@ -10,7 +10,7 @@ import { SaveStore } from './storage.js';
 import { UI } from './ui.js';
 import { AssistTrigger } from './cheats.js';
 import { AutoPlayer, cloneEngine, makeRng, describeAction } from './autoplay.js';
-import { TuringSolver, summarizeTuringRun } from './turing-ai.js';
+import { TuringSolver, ExtremeSolver, summarizeTuringRun, summarizeExtremeRun } from './turing-ai.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -45,10 +45,11 @@ class GameApp {
       timer: null, chainTimer: null,
     };
     this.turing = {
-      active: false, stage: 0, attempt: 0,
+      active: false, kind: 'turing', stage: 0, attempt: 0,
       replay: false, speed: 0.5, paused: false,
       records: [], humanResult: null, token: 0,
-      timer: null,
+      timer: null, stepResolve: null, stepRunning: false,
+      options: { ...LIMIT.defaultOptions },
     };
 
     this.ui = new UI(this.store, {
@@ -58,7 +59,11 @@ class GameApp {
       onSelectLevel: id => this.startLevel(id),
       onBackToMap: () => this.backToMap(),
       onRetry: () => {
-        if (this.mode === 'turing') return this.startTuring(this.turing.stage, false, this.turing.attempt);
+        if (this.mode === 'turing') {
+          return this.turing.kind === 'limit'
+            ? this.startLimit(this.turing.stage, false, this.turing.attempt, this.turing.levelOverrides)
+            : this.startTuring(this.turing.stage, false, this.turing.attempt);
+        }
         if (this.mode === 'endless') return this.startEndless();
         if (this.mode === 'timed') return this.startTimed();
         if (this.mode === 'daily') return this.startDaily();
@@ -66,9 +71,14 @@ class GameApp {
       },
       onNextLevel: () => this.startLevel(Math.min(LEVELS.length, this.levelId + 1)),
       onStartTuring: (stage, replay) => this.startTuring(stage, replay),
+      onStartLimit: (stage, replay, overrides) => this.startLimit(stage, replay, 0, overrides),
+      onOpenLimitCustom: () => this.ui.showLimitCustom(this.turing.options),
+      onSaveLimitOptions: (opts, start) => this.saveLimitOptions(opts, start),
       onReplaySpeed: v => this.setReplaySpeed(v),
       onReplayPause: () => this.toggleReplayPause(),
       onReplaySkip: () => this.skipTuringReplay(),
+      onReplayStep: () => this.replayStepNext(),
+      onReplayToggleTrace: () => this.toggleReplayTrace(),
       onResume: () => { this.paused = false; this.resetIdle(); },
       onToggleSetting: (k, v) => this.toggleSetting(k, v),
       onItemClick: id => this.onItemClick(id),
@@ -125,6 +135,7 @@ class GameApp {
     document.getElementById('btnSwitchProfile').onclick = () => { this.audio.play('click'); this.ui.renderProfiles(); this.ui.showScreen('profiles'); };
     document.getElementById('btnEndless').onclick = () => { this.audio.play('click'); this.ui.showEndlessBoard(); };
     document.getElementById('btnTuring').onclick = () => { this.audio.play('click'); this.ui.showTuringBoard(); };
+    document.getElementById('btnLimit').onclick = () => { this.audio.play('click'); this.ui.showLimitBoard(); };
     document.getElementById('btnTimed').onclick = () => { this.audio.play('click'); this.ui.showTimedBoard(); };
     document.getElementById('btnDaily').onclick = () => { this.audio.play('click'); this.ui.showDailyBoard(todayKey(), this.store.activeProfile?.daily?.[todayKey()], makeDailyLevel()); };
     document.getElementById('btnGuide').onclick = () => { this.audio.play('click'); this.ui.showGuide(); };
@@ -143,12 +154,12 @@ class GameApp {
     document.getElementById('btnHint').onclick = () => this.showHint();
     document.getElementById('btnRestart').onclick = () => {
       this.audio.play('click');
-      if (this.mode === 'turing') this.startTuring(this.turing.stage, false, this.turing.attempt);
+      if (this.mode === 'turing') this.retryTuringChallenge();
       else this.startLevel(this.levelId, true);
     };
     document.getElementById('btnTuringRestart').onclick = () => {
       this.audio.play('click');
-      this.startTuring(this.turing.stage, false, this.turing.attempt);
+      this.retryTuringChallenge();
     };
     document.getElementById('btnTuringAI').onclick = () => {
       this.audio.play('click');
@@ -159,6 +170,9 @@ class GameApp {
       this.audio.play('click');
       this.setReplaySpeed(Number(b.dataset.replaySpeed));
     });
+    document.getElementById('btnReplayStep').onclick = () => this.replayStepNext();
+    document.getElementById('btnReplayTrace').onclick = () => this.toggleReplayTrace();
+    document.getElementById('btnReplayCustom').onclick = () => { this.audio.play('click'); this.ui.showLimitCustom(this.turing.options); };
     document.getElementById('btnReplayPause').onclick = () => this.toggleReplayPause();
     document.getElementById('btnReplaySkip').onclick = () => this.skipTuringReplay();
     ['btnGlobalSound', 'btnMapSound', 'btnGameSound'].forEach(id => {
@@ -192,6 +206,11 @@ class GameApp {
     } else if (e.code === 'Space' && this.turing.replay) {
       e.preventDefault();
       this.toggleReplayPause();
+    } else if ((e.code === 'ArrowRight' || k === '.') && this.turing.replay) {
+      e.preventDefault();
+      this.replayStepNext();
+    } else if (k === 't' && this.turing.replay) {
+      this.toggleReplayTrace();
     }
   }
 
@@ -223,6 +242,7 @@ class GameApp {
   selectProfile(id) {
     this.audio.unlock(); this.audio.play('click');
     this.store.setActive(id);
+    this.loadLimitOptions();
     this.syncAudioSettings();
     this.ui.updateSoundButtons();
     this.ui.renderMap();
@@ -232,6 +252,7 @@ class GameApp {
   createProfile(name, avatar) {
     this.audio.unlock(); this.audio.play('star');
     const p = this.store.createProfile(name, avatar);
+    this.loadLimitOptions();
     this.syncAudioSettings();
     this.ui.updateSoundButtons();
     this.ui.renderMap();
@@ -260,8 +281,11 @@ class GameApp {
     this.turing.token++;
     this.turing.active = false;
     this.turing.replay = false;
+    if (this.turing.stepResolve) { this.turing.stepResolve(); this.turing.stepResolve = null; }
+    this.turing.stepRunning = false;
     clearTimeout(this.turing.timer);
     this.turing.timer = null;
+    this.renderer.setTrajectory(null);
     this.ui.updateReplayBar(null);
     this.ui.hideTuringNarration();
     this.renderer.setSpeed(1);
@@ -315,7 +339,36 @@ class GameApp {
     return this.beginSession(makeDailyLevel(todayKey()), true);
   }
 
-  // ---------- 图灵试炼：AI 级难度与慢动作破局 ----------
+  // ---------- 图灵试炼 / AI 极限突破：共享回放基础设施 ----------
+  loadLimitOptions() {
+    const saved = this.store.activeProfile?.settings?.limitOptions;
+    this.turing.options = { ...LIMIT.defaultOptions, ...(saved || {}) };
+  }
+
+  saveLimitOptions(opts, start) {
+    this.turing.options = { ...this.turing.options, ...opts };
+    const p = this.store.activeProfile;
+    if (p) {
+      p.settings = p.settings || {};
+      p.settings.limitOptions = { ...this.turing.options };
+      this.store.save();
+    }
+    if (start) this.startLimit(this.turing.stage, true, this.turing.attempt, { ...this.turing.options, custom: true });
+  }
+
+  replayBarState() {
+    const isLimit = this.turing.kind === 'limit';
+    return {
+      active: this.turing.replay,
+      kind: this.turing.kind,
+      speed: this.turing.speed,
+      paused: this.turing.paused,
+      showTrajectory: this.turing.options.showTrajectory,
+      stepMode: this.turing.options.stepMode,
+      thinkMs: this.turing.options.thinkMs,
+    };
+  }
+
   async startTuring(stage, replay = false, attempt = 0) {
     const level = makeTuringLevel(stage, attempt);
     if (!level) return;
@@ -327,19 +380,25 @@ class GameApp {
     this.turing.token++;
     const token = this.turing.token;
     this.turing.active = true;
+    this.turing.kind = 'turing';
+    this.turing.levelOverrides = null;
     this.turing.stage = stage;
     this.turing.attempt = attempt;
     this.turing.replay = !!replay;
     this.turing.paused = false;
+    this.turing.speed = 0.5;
     this.turing.records = [];
+    this.turing.stepResolve = null;
+    this.turing.stepRunning = false;
     if (!replay && !this.turing.humanResult) this.turing.humanResult = null;
     clearTimeout(this.turing.timer);
+    this.renderer.setTrajectory(null);
     this.ui.hideTuringNarration();
     this.ui.updateReplayBar(null);
     this.audio.unlock();
     await this.beginSession(level, true);
     if (token !== this.turing.token) return;
-    this.ui.updateReplayBar({ active: !!replay, speed: this.turing.speed, paused: false });
+    this.ui.updateReplayBar(this.replayBarState());
     if (replay) {
       this.ui.showTip('🎬 AI 慢动作破局：逐步展示推演理由与所用方法', 2200);
       this.scheduleTuringReplayStep(650);
@@ -349,23 +408,113 @@ class GameApp {
     }
   }
 
+  // AI 极限突破：零道具、唯一突破口、迭代加深 + 回退重算
+  async startLimit(stage, replay = false, attempt = 0, overrides = null) {
+    // 会话级覆盖同步到运行时选项（不直接写回档案，除非用户点保存设置）
+    if (overrides) this.turing.options = { ...this.turing.options, ...overrides };
+    const opts = this.turing.options;
+    // 非自定义模式沿用关卡标定的步数与目标，回放/算力选项不影响关卡数值
+    const isCustom = !!overrides?.custom;
+    const levelOpts = isCustom
+      ? { ...opts, custom: true }
+      : { depth: opts.depth, rounds: opts.rounds, beam: opts.beam };
+    const level = makeLimitLevel(stage, attempt, levelOpts);
+    if (!level) return;
+    if (this.auto.running && !this.auto.chain) this.stopAuto(false);
+    this.clearTimer();
+    this.endlessMode = false;
+    this.mode = 'turing';
+    this.levelId = 0;
+    this.turing.token++;
+    const token = this.turing.token;
+    this.turing.active = true;
+    this.turing.kind = 'limit';
+    this.turing.levelOverrides = overrides || null;
+    this.turing.stage = stage;
+    this.turing.attempt = attempt;
+    this.turing.replay = !!replay;
+    this.turing.paused = false;
+    this.turing.speed = Number(opts.speed) || 0.1;
+    this.turing.records = [];
+    this.turing.stepResolve = null;
+    this.turing.stepRunning = false;
+    clearTimeout(this.turing.timer);
+    this.renderer.setTrajectory(null);
+    this.ui.hideTuringNarration();
+    this.ui.updateReplayBar(null);
+    this.audio.unlock();
+    await this.beginSession(level, true);
+    if (token !== this.turing.token) return;
+    this.ui.updateReplayBar(this.replayBarState());
+    if (replay) {
+      this.ui.showTip(`🔥 AI 极限超慢分镜 · ${this.turing.speed}× · ${opts.depth} 层迭代加深 · 可点 ▶| 逐帧推进`, 2800);
+      this.scheduleTuringReplayStep(700);
+    } else {
+      const rec = this.store.activeProfile?.limit?.[stage];
+      this.ui.showTip(`🔥 极限 ${stage + 1} · 零道具 ${level.moves} 步 · 人类过不去时 AI 将反复重算并超慢演示${rec?.aiSolved ? ` · AI 已破局 ${rec.aiBest} 分` : ''}`, 4800);
+    }
+  }
+
+  retryTuringChallenge() {
+    if (this.turing.kind === 'limit') {
+      return this.startLimit(this.turing.stage, false, this.turing.attempt, this.turing.levelOverrides);
+    }
+    return this.startTuring(this.turing.stage, false, this.turing.attempt);
+  }
+
   // 人类失败或主动点击后，从同一棋盘种子启动 AI 慢动作演示
   startTuringReplay() {
+    if (this.turing.kind === 'limit') {
+      return this.startLimit(this.turing.stage, true, this.turing.attempt, this.turing.levelOverrides);
+    }
     return this.startTuring(this.turing.stage, true, this.turing.attempt);
   }
 
   scheduleTuringReplayStep(ms) {
     clearTimeout(this.turing.timer);
-    if (!this.turing.replay || this.turing.paused) return;
+    if (!this.turing.replay || this.turing.paused || this.turing.options.stepMode) return;
     this.turing.timer = setTimeout(() => this.turingReplayStep(), ms);
   }
 
+  // 超慢分镜时钟：支持暂停、逐帧单步
+  async waitReplayBeats(ms, token) {
+    if (this.turing.options.stepMode) {
+      return new Promise(resolve => {
+        this.turing.stepResolve = () => { this.turing.stepResolve = null; resolve(); };
+      });
+    }
+    let left = ms;
+    while (left > 0) {
+      await sleep(100);
+      if (token !== this.turing.token || !this.turing.replay) return;
+      if (!this.turing.paused) left -= 100;
+    }
+  }
+
+  replayStepNext() {
+    if (!this.turing.replay) return;
+    if (this.turing.stepResolve) { const fn = this.turing.stepResolve; fn(); return; }
+    if (this.turing.stepRunning) return;
+    if (this.turing.paused) this.toggleReplayPause();
+    else this.turingReplayStep();
+  }
+
   async turingReplayStep() {
-    if (!this.turing.replay || this.turing.paused) return;
+    if (!this.turing.replay || this.turing.paused || this.turing.stepRunning) return;
     if (!this.engine || this.engine.status() !== 'playing' || this.busy || this.paused) {
       this.scheduleTuringReplayStep(130);
       return;
     }
+    this.turing.stepRunning = true;
+    try {
+      if (this.turing.kind === 'limit') return await this.limitReplayStep();
+      return await this.turingStandardStep();
+    } finally {
+      this.turing.stepRunning = false;
+    }
+  }
+
+  async turingStandardStep() {
     const token = this.turing.token;
     let analysis = null;
     try {
@@ -381,14 +530,13 @@ class GameApp {
     // 先展示推演结论与高亮目标格，慢放停顿留足阅读解说的时间
     this.ui.renderTuringNarration(analysis, true);
     this.renderer.setHint(analysis.action.kind === 'swap' ? { a: analysis.action.a, b: analysis.action.b } : null, 'auto');
-    await sleep(Math.max(450, 950 / this.turing.speed));
-    if (token !== this.turing.token || !this.turing.replay) return;
-    while (this.turing.paused && token === this.turing.token) await sleep(120);
+    await this.waitReplayBeats(Math.max(450, 950 / this.turing.speed), token);
     if (token !== this.turing.token || !this.turing.replay) return;
 
     this.ui.renderTuringNarration(analysis, false);
     this.turing.records.push({ step: this.turing.records.length + 1, explanation: analysis.explanation });
-    this.renderer.setSpeed(this.turing.speed);
+    // 落子动画按倍速放慢，0.05× 时以 0.12× 下限演出，既看得清单颗糖果移动又不会卡住整局
+    this.renderer.setSpeed(Math.max(0.12, this.turing.speed));
     this.renderer.setHint(null);
     if (analysis.action.kind === 'storm') {
       this.busy = true;
@@ -405,17 +553,89 @@ class GameApp {
     }
   }
 
+  // AI 极限分镜：① 逐镜头播放反复计算 → ② 定格唯一突破口与轨迹 → ③ 超慢执行落子
+  async limitReplayStep() {
+    const token = this.turing.token;
+    const opts = this.turing.options;
+    let analysis = null;
+    try {
+      analysis = new ExtremeSolver(this.engine, {
+        depth: opts.depth, rounds: opts.rounds, beam: opts.beam,
+        budgetMs: Math.max(1800, 400 * opts.depth + 200 * opts.rounds),
+      }).analyze();
+    } catch (err) {
+      console.error('[limit-ai]', err);
+      this.stopTuringReplay(false);
+      this.ui.toast('AI 极限求解遇到异常');
+      return;
+    }
+    if (!analysis) { this.scheduleTuringReplayStep(200); return; }
+
+    const log = analysis.computationLog || [];
+    this.turing.lastTrajectory = analysis.trajectory;
+    if (opts.showTrajectory) this.renderer.setTrajectory({ ...analysis.trajectory, show: true });
+    this.renderer.setHint(analysis.action.kind === 'swap' ? { a: analysis.action.a, b: analysis.action.b } : null, 'auto');
+    this.ui.renderTuringNarration(analysis, true, opts);
+
+    // 计算镜头：把每一轮加深、回退与反事实检验逐一慢放出来
+    for (let i = 0; i < log.length; i++) {
+      if (opts.showComputation) this.ui.renderComputeLog(analysis, i, opts);
+      const beat = Math.min(6000, Math.max(280, (opts.thinkMs || 1200) / Math.max(0.1, this.turing.speed * 2)));
+      await this.waitReplayBeats(beat, token);
+      if (token !== this.turing.token || !this.turing.replay) return;
+    }
+    this.ui.renderTuringNarration(analysis, false, opts);
+    if (opts.showComputation) this.ui.renderComputeLog(analysis, log.length - 1, opts);
+    this.turing.records.push({
+      step: this.turing.records.length + 1,
+      explanation: analysis.explanation,
+      iterations: analysis.iterations,
+      rollbacks: analysis.rollbacks,
+      uniqueBreakthrough: analysis.uniqueBreakthrough,
+      totalNodes: analysis.totalNodes,
+      computationLog: log,
+    });
+    await this.waitReplayBeats(Math.min(5000, Math.max(350, 1400 / this.turing.speed)), token);
+    if (token !== this.turing.token || !this.turing.replay) return;
+
+    // 落子动画按倍速放慢，0.05× 时以 0.12× 下限演出，既看得清单颗糖果移动又不会卡住整局
+    this.renderer.setSpeed(Math.max(0.12, this.turing.speed));
+    this.renderer.setHint(null);
+    if (analysis.action.kind === 'storm') {
+      this.busy = true;
+      this.clearIdle();
+      this.audio.play('storm');
+      this.vibrate([40, 60, 40]);
+      await this.playPhases(this.engine.useStorm());
+    } else {
+      await this.attemptSwap(analysis.action.a, analysis.action.b);
+    }
+    this.renderer.setTrajectory(null);
+    if (token !== this.turing.token || !this.turing.replay) return;
+    if (this.engine && this.engine.status() === 'playing') {
+      this.scheduleTuringReplayStep(Math.min(4000, Math.max(200, 700 / this.turing.speed)));
+    }
+  }
+
   setReplaySpeed(v) {
     this.turing.speed = v;
     this.renderer.setSpeed(v);
-    this.ui.updateReplayBar({ active: this.turing.replay, speed: v, paused: this.turing.paused });
+    this.ui.updateReplayBar(this.replayBarState());
+  }
+
+  toggleReplayTrace() {
+    this.turing.options.showTrajectory = !this.turing.options.showTrajectory;
+    if (!this.turing.options.showTrajectory) this.renderer.setTrajectory(null);
+    else if (this.turing.lastTrajectory) this.renderer.setTrajectory({ ...this.turing.lastTrajectory, show: true });
+    this.ui.updateReplayBar(this.replayBarState());
+    this.ui.toast(this.turing.options.showTrajectory ? '🗺 已显示 AI 推演轨迹' : '🗺 已隐藏 AI 推演轨迹');
   }
 
   toggleReplayPause() {
     if (!this.turing.replay) return;
     this.turing.paused = !this.turing.paused;
-    this.renderer.setSpeed(this.turing.paused ? 0.25 : this.turing.speed);
-    this.ui.updateReplayBar({ active: true, speed: this.turing.speed, paused: this.turing.paused });
+    this.renderer.setSpeed(this.turing.paused ? 0.05 : this.turing.speed);
+    this.ui.updateReplayBar(this.replayBarState());
     if (!this.turing.paused) this.scheduleTuringReplayStep(120);
   }
 
@@ -423,10 +643,13 @@ class GameApp {
     this.turing.token++;
     this.turing.replay = false;
     this.turing.paused = false;
+    if (this.turing.stepResolve) { this.turing.stepResolve(); this.turing.stepResolve = null; }
+    this.turing.stepRunning = false;
     clearTimeout(this.turing.timer);
     this.turing.timer = null;
     this.renderer.setSpeed(1);
     this.renderer.setHint(null);
+    this.renderer.setTrajectory(null);
     this.ui.updateReplayBar(null);
     this.ui.hideTuringNarration();
     if (notify) this.ui.toast('AI 慢动作演示已结束', 'assist');
@@ -435,23 +658,34 @@ class GameApp {
   // 跳过动画但保留完整推演记录，直接给出战术复盘
   skipTuringReplay() {
     if (!this.turing.replay) return;
+    const isLimit = this.turing.kind === 'limit';
+    const opts = this.turing.options;
     this.stopTuringReplay(false);
     const sim = cloneEngine(this.engine);
     const records = this.turing.records.slice();
     let guard = sim.movesLeft + 2;
     while (sim.status() === 'playing' && guard-- > 0) {
-      const a = new TuringSolver(sim, { depth: 3, beam: 10, budgetMs: 900 }).analyze();
+      const a = isLimit
+        ? new ExtremeSolver(sim, { depth: opts.depth, rounds: opts.rounds, beam: opts.beam, budgetMs: 1200 }).analyze()
+        : new TuringSolver(sim, { depth: 3, beam: 10, budgetMs: 900 }).analyze();
       if (!a) break;
-      records.push({ step: records.length + 1, explanation: a.explanation });
+      records.push({
+        step: records.length + 1, explanation: a.explanation,
+        iterations: a.iterations, rollbacks: a.rollbacks,
+        uniqueBreakthrough: a.uniqueBreakthrough, totalNodes: a.totalNodes,
+        computationLog: a.computationLog,
+      });
       if (a.action.kind === 'storm') sim.useStorm();
       else sim.resolveSwap(a.action.a, a.action.b);
     }
-    const summary = summarizeTuringRun(records, this.computeTuringBaseline(sim.level));
+    const baseline = this.computeTuringBaseline(sim.level);
+    const summary = isLimit ? summarizeExtremeRun(records, baseline) : summarizeTuringRun(records, baseline);
     const profile = this.store.activeProfile;
+    const bucket = isLimit ? 'limit' : 'turing';
     if (profile && sim.allGoalsMet()) {
       this.store.recordTuringAi(profile.id, this.turing.stage, {
         score: sim.score, steps: records.length, nodes: summary.totalNodes, summary,
-      });
+      }, bucket);
     }
     this.ui.showTuringReplayReview({
       level: sim.level,
@@ -479,15 +713,17 @@ class GameApp {
     this.busy = true;
     this.clearIdle();
     this.clearTimer();
+    const isLimit = this.turing.kind === 'limit';
     const engine = this.engine;
     engine.finalizeWin();
     const records = this.turing.records;
-    const summary = summarizeTuringRun(records, this.computeTuringBaseline(engine.level));
+    const baseline = this.computeTuringBaseline(engine.level);
+    const summary = isLimit ? summarizeExtremeRun(records, baseline) : summarizeTuringRun(records, baseline);
     const profile = this.store.activeProfile;
     if (profile) {
       this.store.recordTuringAi(profile.id, this.turing.stage, {
         score: engine.score, steps: records.length, nodes: summary.totalNodes, summary,
-      });
+      }, isLimit ? 'limit' : 'turing');
     }
     this.audio.play('win');
     this.vibrate([30, 60, 30]);
@@ -806,10 +1042,11 @@ class GameApp {
     const profile = this.store.activeProfile;
     const assistUsed = !!engine.assistUsed;
     if (mode === 'turing') {
-      // 人类手动攻克 AI 级难度：独立记录，不污染主线关卡与成就
+      // 人类手动攻克 AI 级难度 / 极限突破：独立记录，不污染主线关卡与成就
+      const bucket = this.turing.kind === 'limit' ? 'limit' : 'turing';
       this.store.recordTuringHuman(profile.id, this.turing.stage, {
         score: engine.score, win: true, stars, movesLeft: engine.movesLeft,
-      });
+      }, bucket);
       if (bonus.bonusPhases?.length) {
         this.ui.showTip('🍬 剩余步数化作特效糖，连锁引爆！', 2400);
         await this.playBonusPhases(bonus.bonusPhases);
@@ -820,7 +1057,8 @@ class GameApp {
       this.effects.confetti(this.renderer.size, this.renderer.size, 90);
       setTimeout(() => {
         if (this.engine !== engine) return;
-        const aiBest = this.store.activeProfile?.turing?.[this.turing.stage]?.aiBest || 0;
+        const bucket = this.turing.kind === 'limit' ? 'limit' : 'turing';
+        const aiBest = this.store.activeProfile?.[bucket]?.[this.turing.stage]?.aiBest || 0;
         this.ui.showTuringHumanWin({ level: engine.level, score: engine.score, aiBest });
       }, 620);
       return;
@@ -877,18 +1115,28 @@ class GameApp {
     this.effects.shakeScreen(8);
     const engine = this.engine;
     if (this.mode === 'turing') {
+      const isLimit = this.turing.kind === 'limit';
+      const bucket = isLimit ? 'limit' : 'turing';
       if (this.turing.replay) {
         const nextAttempt = this.turing.attempt + 1;
         this.ui.showTip('🤖 AI 换一组同难度棋盘继续推演…', 2600);
-        this.turing.timer = setTimeout(() => this.startTuring(this.turing.stage, true, nextAttempt), 900);
+        this.turing.timer = setTimeout(() => {
+          if (isLimit) this.startLimit(this.turing.stage, true, nextAttempt, this.turing.levelOverrides);
+          else this.startTuring(this.turing.stage, true, nextAttempt);
+        }, 900);
         return;
       }
       const profile = this.store.activeProfile;
-      this.store.recordTuringHuman(profile.id, this.turing.stage, { score: engine.score, win: false, movesLeft: 0 });
+      this.store.recordTuringHuman(profile.id, this.turing.stage, { score: engine.score, win: false, movesLeft: 0 }, bucket);
       this.turing.humanResult = { score: engine.score, win: false };
-      this.ui.showTip('🛑 人类直觉已到极限 · AI 即将以慢动作演示它如何破局…', 3400);
+      this.ui.showTip(isLimit
+        ? '🛑 人类直觉已到极限 · AI 将反复重算并以超慢分镜演示唯一破局点…'
+        : '🛑 人类直觉已到极限 · AI 即将以慢动作演示它如何破局…', 3400);
       this.audio.play('warning');
-      this.turing.timer = setTimeout(() => this.startTuring(this.turing.stage, true, this.turing.attempt), 1150);
+      this.turing.timer = setTimeout(() => {
+        if (isLimit) this.startLimit(this.turing.stage, true, this.turing.attempt, this.turing.levelOverrides);
+        else this.startTuring(this.turing.stage, true, this.turing.attempt);
+      }, 1150);
       return;
     }
     const assistUsed = !!engine.assistUsed;

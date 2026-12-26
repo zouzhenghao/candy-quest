@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { LEVELS, ROWS, COLS, SPECIAL, TIMED, TURING, makeDailyLevel, makeTimedLevel, makeTuringLevel } from '../js/config.js';
+import { LEVELS, ROWS, COLS, SPECIAL, TIMED, TURING, LIMIT, makeDailyLevel, makeTimedLevel, makeTuringLevel, makeLimitLevel } from '../js/config.js';
 import { BoardEngine } from '../js/board.js';
 import { AutoPlayer, cloneEngine, describeAction, makeRng } from '../js/autoplay.js';
-import { TuringSolver, assess, summarizeTuringRun } from '../js/turing-ai.js';
+import { TuringSolver, ExtremeSolver, assess, summarizeTuringRun, summarizeExtremeRun } from '../js/turing-ai.js';
 
 function checkInvariants(engine, where) {
   for (let r = 0; r < ROWS; r++) {
@@ -398,6 +398,77 @@ test('图灵试炼战术解说与复盘输出完整', () => {
   );
   assert.ok(summary.methods.length > 0 && summary.verdict.includes('5000'));
   assert.ok(summary.tech.includes('多步前瞻'));
+});
+
+test('AI 极限突破配置合法、确定性且零道具', () => {
+  assert.equal(LIMIT.stages.length, 3);
+  for (let i = 0; i < LIMIT.stages.length; i++) {
+    const a = makeLimitLevel(i);
+    const b = makeLimitLevel(i);
+    assert.equal(a.limit, true);
+    assert.equal(a.itemQuota, 0);
+    assert.equal(a.turingSeed, b.turingSeed, '极限关卡种子确定');
+    assert.equal(a.layout.length, ROWS);
+    for (const row of a.layout) assert.equal(row.length, COLS);
+    const e = new BoardEngine(a, makeRng(a.turingSeed));
+    assert.equal(e.findMatchGroups().length, 0);
+    assert.ok(e.hasValidMove());
+  }
+  const custom = makeLimitLevel(0, 0, { custom: true, moves: 7, itemQuota: 1, goalScale: 0.9, depth: 5 });
+  assert.equal(custom.moves, 7);
+  assert.equal(custom.itemQuota, 1);
+  assert.equal(custom.custom, true);
+  assert.ok(custom.tutorial.includes('5 层'));
+});
+
+test('AI 极限突破难度标定：随机/提示/贪心/浅前瞻全败，迭代极限求解全胜', () => {
+  for (let i = 0; i < LIMIT.stages.length; i++) {
+    const level = makeLimitLevel(i);
+    const h = runTuringStrategy(level, 'hint');
+    const g = runTuringStrategy(level, 'greedy');
+    const s = new BoardEngine(level, makeRng(level.turingSeed));
+    let guard = level.moves + 2;
+    while (s.status() === 'playing' && guard-- > 0) {
+      const a = new TuringSolver(s, { depth: 3, beam: 10, budgetMs: 700 }).analyze();
+      if (!a) break;
+      if (a.action.kind === 'storm') s.useStorm(); else s.resolveSwap(a.action.a, a.action.b);
+    }
+    assert.equal(h.win, false, `极限 ${i + 1} 提示不能通关`);
+    assert.equal(g.win, false, `极限 ${i + 1} 单步贪心不能通关`);
+    assert.equal(s.allGoalsMet(), false, `极限 ${i + 1} 3 步浅前瞻不能通关`);
+
+    const e = new BoardEngine(level, makeRng(level.turingSeed));
+    let steps = 0, rollbacks = 0, iterations = 0;
+    guard = level.moves + 2;
+    while (e.status() === 'playing' && guard-- > 0) {
+      const a = new ExtremeSolver(e, { depth: 4, rounds: 3, beam: 8, budgetMs: 2200 }).analyze();
+      assert.ok(a && a.action, `极限 ${i + 1} 应产出动作`);
+      assert.ok(a.computationLog.length >= 3, '应包含逐轮计算日志与反事实检验');
+      assert.ok(a.trajectory && a.trajectory.candidates.length > 0, '应产出可视化轨迹');
+      iterations += a.iterations; rollbacks += a.rollbacks;
+      if (a.action.kind === 'storm') e.useStorm(); else e.resolveSwap(a.action.a, a.action.b);
+      steps++;
+    }
+    assert.equal(e.allGoalsMet(), true, `极限 ${i + 1} 深度迭代极限求解应通关`);
+    assert.ok(iterations >= steps * 3 && rollbacks >= 0, '应执行多轮反复计算');
+  }
+});
+
+test('AI 极限求解器产出计算镜头、唯一突破口与极限复盘', () => {
+  const level = makeLimitLevel(0);
+  const e = new BoardEngine(level, makeRng(level.turingSeed));
+  const a = new ExtremeSolver(e, { depth: 4, rounds: 3, beam: 8, budgetMs: 2200 }).analyze();
+  assert.equal(a.uniqueBreakthrough, true, '试炼一开局应确认唯一突破口');
+  assert.ok(a.explanation.method === '唯一突破口' || a.explanation.method === '回退重算');
+  assert.ok(a.explanation.why.includes('迭代加深'));
+  assert.ok(a.computationLog.some(l => l.probe), '应包含反事实检验镜头');
+  const summary = summarizeExtremeRun(
+    [{ step: 1, explanation: a.explanation, iterations: a.iterations, rollbacks: a.rollbacks, uniqueBreakthrough: true, totalNodes: a.totalNodes, computationLog: a.computationLog }],
+    { greedyWin: false, greedyScore: 4895 }
+  );
+  assert.ok(summary.verdict.includes('迭代加深'));
+  assert.ok(summary.uniqueSteps === 1 && summary.totalIterations >= 3);
+  assert.ok(summary.tech.includes('回退重算'));
 });
 
 console.log(`\n全部通过：${passed} 组测试`);

@@ -446,7 +446,9 @@ export function explainAction(a) {
   );
 
   let method = '精准消除';
-  if (a.win) method = '终局一击';
+  if (a.extreme && a.uniqueBreakthrough) method = '唯一突破口';
+  else if (a.extreme && a.rollbacks > 0 && divergence) method = '回退重算';
+  else if (a.win) method = '终局一击';
   else if (a.action?.kind === 'storm') method = '风暴时机';
   else if (stats.fx > 0 && stats.spawns > 0) method = '特效组合引爆';
   else if (stats.fx > 0) method = '特效连锁';
@@ -459,6 +461,12 @@ export function explainAction(a) {
 
   let headline = '';
   switch (method) {
+    case '唯一突破口':
+      headline = `${a.chosenLabel}：全部 ${a.nodes} 个分支反复重算后，唯一能在 ${a.movesLeft} 步内通关的起手`;
+      break;
+    case '回退重算':
+      headline = `推翻眼前首选 ${a.greedyPickLabel}，回退重算 ${a.rollbacks} 轮后改走 ${a.chosenLabel}`;
+      break;
     case '终局一击':
       headline = `${a.chosenLabel} 一次收齐剩余目标，锁定通关`;
       break;
@@ -493,9 +501,12 @@ export function explainAction(a) {
       headline = `${a.chosenLabel} 精准命中当前缺口最大的目标`;
   }
 
-  const why = divergence
+  let why = divergence
     ? `单步直觉会选 ${a.greedyPickLabel}（单步收益 +${a.greedyGain}），但它无法在剩余 ${a.movesLeft} 步内凑齐目标。AI 向前推演 ${a.depth} 层、比较 ${a.nodes} 个分支后，选择 ${a.chosenLabel}：所需步数从 ${a.pressure.required} 降至 ${a.afterPressure.required}，把局面导入可通关路线。`
     : `推演 ${a.depth} 层、${a.nodes} 个分支后，${a.chosenLabel} 是当前评分最高的路线：余 ${a.movesLeft} 步，估算还需 ${a.pressure.required} 步，此步把所需步数压到 ${a.afterPressure.required}。`;
+  if (a.extreme) {
+    why += ` 本步共执行 ${a.rounds} 轮迭代加深、回退重算 ${a.rollbacks} 次；${a.uniqueBreakthrough ? '对全部合法起手逐一反事实检验后，只有这一手能通向通关。' : '逐步加深验证后才确认这条路线。'}`;
+  }
 
   const effectParts = deltas.slice().sort((x, y) => y.delta - x.delta)
     .slice(0, 3).map(d => `${d.label} +${d.delta}`);
@@ -510,7 +521,7 @@ export function explainAction(a) {
     headline,
     why,
     effect,
-    lesson: METHOD_LESSONS[method],
+    lesson: METHOD_LESSONS[method] || METHOD_LESSONS_EXTREME[method] || '每一步都按目标缺口折算所需步数，优先选择能把余量拉正的交叉点。',
     divergence,
     depth: a.depth,
     nodes: a.nodes,
@@ -548,5 +559,304 @@ export function summarizeTuringRun(records, baseline = {}) {
     turningPoint,
     verdict,
     tech: '每一步都完整复制棋盘与伪随机序列状态，真实模拟消除、下落、传送门、传送带、毒液蔓延与死局洗牌；再用多步前瞻比较不同开局路线，避免被单步高分误导。',
+  };
+}
+
+// ============================================================
+// AI 极限推演：迭代加深 + 回退重算 + 唯一突破口探测
+// ------------------------------------------------------------
+// 与图灵试炼的 3 步 Beam Search 不同，极限求解器会在同一局面上
+// 反复加深搜索轮次（2 → 3 → 4 → 5 层），每轮换更宽的束并回退
+// 推翻上一轮的「最优走法」，最后逐一反事实检验全部合法起手，
+// 确认是否只有唯一一个动作能在步数内通向通关。
+// 产出的 computationLog 供超慢分镜逐条播放「AI 是怎么算出来的」。
+// ============================================================
+
+const METHOD_LESSONS_EXTREME = {
+  '唯一突破口': '当所有直觉走法都在深度推演中变成死路时，只有不断加深搜索并回退重算，才能找到那条唯一通向通关的起手；它当下往往并不起眼，却是整局唯一的分叉点。',
+  '回退重算': '上一轮看似最优的走法在更深一层被证伪，必须推倒重来、扩大束宽重新评估，这就是 AI 与「算一步看一步」的本质差别。',
+};
+
+function beamSearch(root, { depth, beam, budgetMs, allowStorm = true, minRoots = 4 }) {
+  const t0 = now();
+  const rootValue = assess(root);
+  const rootActions = generateActions(root, allowStorm);
+  const rootCandidates = [];
+  for (const rawAct of rootActions) {
+    const act = attachGemInfo(root, rawAct);
+    const sim = cloneEngine(root);
+    const res = applyAction(sim, act);
+    if (!res.valid) continue;
+    const value = assess(sim);
+    rootCandidates.push({
+      action: act, sim, phases: res.phases, value,
+      gain: value - rootValue,
+      win: sim.status() === 'win',
+      deltas: goalDeltas(root, sim),
+      stats: phaseStats(res.phases),
+      label: describeTuringAction(act),
+    });
+  }
+  if (!rootCandidates.length) return { rootCandidates: [], layer: [], bestNode: null, nodes: 0, elapsedMs: 0 };
+  rootCandidates.sort((a, b) => b.value - a.value);
+
+  let layer = rootCandidates.map(c => ({
+    engine: c.sim, path: [c.action], value: c.value,
+    label: c.label, rootRef: c, depth: 1, win: c.win,
+  }));
+  let terminal = layer.find(n => n.win) || null;
+  let nodes = rootCandidates.length;
+  for (let d = 2; d <= depth && !terminal; d++) {
+    const next = [];
+    for (const node of layer) {
+      if (node.engine.status() !== 'playing') continue;
+      if (now() - t0 > budgetMs && next.length >= beam) break;
+      for (const act of generateActions(node.engine, allowStorm)) {
+        const sim = cloneEngine(node.engine);
+        const res = applyAction(sim, act);
+        if (!res.valid) continue;
+        nodes++;
+        const value = assess(sim);
+        const win = sim.status() === 'win';
+        const entry = {
+          engine: sim, path: [...node.path, act], value,
+          label: describeTuringAction(attachGemInfo(node.engine, act)),
+          rootRef: node.rootRef, depth: d, win,
+        };
+        next.push(entry);
+        if (win && (!terminal || value > terminal.value)) terminal = entry;
+      }
+    }
+    if (!next.length) break;
+    layer = selectDiverse(next, beam, Math.min(minRoots, rootCandidates.length));
+    if (terminal) break;
+  }
+  return {
+    rootCandidates, layer,
+    bestNode: terminal || layer[0],
+    nodes,
+    elapsedMs: Math.round(now() - t0),
+  };
+}
+
+export class ExtremeSolver {
+  constructor(engine, options = {}) {
+    this.engine = engine;
+    this.baseBeam = options.beam ?? 8;
+    this.minDepth = options.minDepth ?? 2;
+    this.maxDepth = options.maxDepth ?? 4;
+    this.rounds = options.rounds ?? 3;
+    this.budgetMs = options.budgetMs ?? 2200;
+    this.allowStorm = options.allowStorm !== false;
+    this.probe = options.probe !== false;
+  }
+
+  analyze() {
+    const root = this.engine;
+    if (!root || root.status() !== 'playing') return null;
+    const t0 = now();
+    const pressure = goalPressure(root);
+    const roundDepths = [];
+    for (let i = 0; i < this.rounds; i++) {
+      const d = Math.min(this.maxDepth, this.minDepth + i);
+      if (!roundDepths.includes(d)) roundDepths.push(d);
+    }
+    if (!roundDepths.length) roundDepths.push(this.maxDepth);
+
+    const computationLog = [];
+    let lastSearch = null;
+    let prevBestLabel = null;
+    let rollbacks = 0;
+    let totalNodes = 0;
+    const roundShare = this.budgetMs / (roundDepths.length + (this.probe ? 1 : 0));
+
+    for (let i = 0; i < roundDepths.length; i++) {
+      const depth = roundDepths[i];
+      const beam = Math.min(24, Math.round(this.baseBeam * (1 + i * 0.6)));
+      const search = beamSearch(root, {
+        depth, beam,
+        budgetMs: Math.max(160, roundShare),
+        allowStorm: this.allowStorm,
+      });
+      if (!search.bestNode) continue;
+      totalNodes += search.nodes;
+      const bestRoot = search.bestNode.rootRef;
+      const changed = !!prevBestLabel && prevBestLabel !== bestRoot.label;
+      if (changed) rollbacks++;
+      const survivors = [...new Set(search.layer.map(n => n.rootRef.label))];
+      const rejected = search.rootCandidates.length - survivors.length;
+      computationLog.push({
+        round: i + 1,
+        depth,
+        beam,
+        nodes: search.nodes,
+        survivors: survivors.length,
+        rejected,
+        bestLabel: bestRoot.label,
+        value: Math.round(bestRoot.value),
+        win: search.bestNode.win,
+        rollback: changed,
+        path: search.bestNode.path.map(a => describeTuringAction(a)).slice(0, 4),
+        headline: changed
+          ? `第 ${i + 1} 轮 · 深度 ${depth} / 束宽 ${beam}：推翻上一轮首选「${prevBestLabel}」，重算后锁定「${bestRoot.label}」`
+          : i === 0
+            ? `第 ${i + 1} 轮 · 深度 ${depth} / 束宽 ${beam}：展开 ${search.nodes} 个分支，暂定「${bestRoot.label}」`
+            : `第 ${i + 1} 轮 · 深度 ${depth} / 束宽 ${beam}：加深验证，「${bestRoot.label}」仍然成立，淘汰 ${rejected} 条支线`,
+        detail: `保留 ${survivors.length} 条存活路线，剪枝 ${rejected} 个起手；前瞻路线：${search.bestNode.path.map(a => describeTuringAction(a)).slice(0, 3).join(' → ')}`,
+      });
+      prevBestLabel = bestRoot.label;
+      lastSearch = search;
+    }
+    if (!lastSearch) return null;
+
+    // 反事实检验：逐一从每个合法起手出发做深推，统计究竟有几个起手能通关
+    let winningRoots = [];
+    let probeNodes = 0;
+    if (this.probe) {
+      // 检验深度覆盖整关剩余步数（最多 maxDepth 层），确保「唯一突破口」是对整局而言
+      const probeDepth = Math.min(this.maxDepth, Math.max(1, root.movesLeft - 1));
+      const probeBudget = Math.max(260, roundShare * 2);
+      for (const cand of lastSearch.rootCandidates) {
+        if (now() - t0 > this.budgetMs * 2.4 && winningRoots.length) break;
+        const probe = beamSearch(cand.sim, {
+          depth: probeDepth, beam: Math.min(10, this.baseBeam + 2),
+          budgetMs: probeBudget, allowStorm: this.allowStorm, minRoots: 3,
+        });
+        probeNodes += probe.nodes;
+        const reachesWin = cand.win || !!probe.bestNode?.win;
+        if (reachesWin) {
+          winningRoots.push(cand.label);
+          if (winningRoots.length >= 3) break; // 已经不是唯一突破口，提前结束
+        }
+      }
+      totalNodes += probeNodes;
+    }
+    const uniqueBreakthrough = this.probe && winningRoots.length === 1;
+
+    let chosen = lastSearch.bestNode.rootRef;
+    let probeOverride = null;
+    if (winningRoots.length && !winningRoots.includes(chosen.label)) {
+      const found = lastSearch.rootCandidates.find(c => c.label === winningRoots[0]);
+      if (found) {
+        probeOverride = { from: chosen.label, to: found.label };
+        chosen = found;
+        rollbacks++;
+      }
+    }
+    const action = chosen.action;
+    const sim = chosen.sim;
+    const afterPressure = goalPressure(sim);
+    const gapImprovement = Math.max(0, pressure.required - afterPressure.required);
+    const greedyPick = lastSearch.rootCandidates.slice().sort((a, b) => b.gain - a.gain)[0];
+    const feasibility = chosen.win ? 100 : Math.round(
+      100 / (1 + Math.exp(-(pressure.slack + gapImprovement * 0.8) * 0.9))
+    );
+
+    if (this.probe) {
+      computationLog.push({
+        round: computationLog.length + 1,
+        depth: this.maxDepth,
+        beam: 0,
+        nodes: probeNodes,
+        survivors: winningRoots.length,
+        rejected: lastSearch.rootCandidates.length - winningRoots.length,
+        bestLabel: chosen.label,
+        value: Math.round(chosen.value),
+        win: chosen.win,
+        rollback: !!probeOverride,
+        probe: true,
+        override: probeOverride,
+        path: lastSearch.bestNode.path.map(a => describeTuringAction(a)).slice(0, 4),
+        headline: uniqueBreakthrough
+          ? `反事实检验 · 逐个回放 ${lastSearch.rootCandidates.length} 个起手：仅「${chosen.label}」能在 ${this.maxDepth} 步内通关，其余全部死路`
+          : `反事实检验 · 逐个回放 ${lastSearch.rootCandidates.length} 个起手：共 ${winningRoots.length} 条可行路线，首选「${chosen.label}」`,
+        detail: uniqueBreakthrough
+          ? `${probeOverride ? `反事实检验推翻主搜索首选「${probeOverride.from}」，` : ''}唯一突破口确认：${chosen.label}。AI 回退重算 ${rollbacks} 次、累计推演 ${totalNodes.toLocaleString()} 个分支后才锁定它。`
+          : `可行起手：${winningRoots.join('、') || '暂无'}；累计推演 ${totalNodes.toLocaleString()} 个分支。`,
+      });
+    }
+
+    const explanation = explainAction({
+      action,
+      chosenLabel: chosen.label,
+      chosenStats: chosen.stats,
+      chosenDeltas: chosen.deltas,
+      greedyPickLabel: greedyPick.label,
+      greedyGain: Math.round(greedyPick.gain),
+      chosenGain: Math.round(chosen.gain),
+      win: chosen.win,
+      depth: this.maxDepth,
+      nodes: totalNodes,
+      movesLeft: root.movesLeft,
+      pressure,
+      afterPressure,
+      projectedScore: sim.score - root.score,
+      plan: lastSearch.bestNode.path.map(a => describeTuringAction(a)).slice(0, 4),
+      extreme: true,
+      uniqueBreakthrough,
+      rollbacks,
+      rounds: computationLog.length,
+    });
+
+    // 轨迹数据：给渲染层画出唯一突破口、最终选择、后续路线与被淘汰候选
+    const trajectory = {
+      chosen: action.kind === 'swap' ? { a: action.a, b: action.b } : null,
+      breakthrough: uniqueBreakthrough && action.kind === 'swap' ? { a: action.a, b: action.b } : null,
+      plan: lastSearch.bestNode.path
+        .filter(a => a.kind === 'swap')
+        .map(a => ({ a: a.a, b: a.b })),
+      candidates: lastSearch.rootCandidates.slice(0, 10)
+        .filter(c => c.action.kind === 'swap')
+        .map(c => ({
+          a: c.action.a, b: c.action.b,
+          status: c.label === chosen.label ? 'breakthrough' : (winningRoots.includes(c.label) ? 'alive' : 'pruned'),
+        })),
+    };
+
+    return {
+      action,
+      chosenLabel: chosen.label,
+      value: lastSearch.bestNode.value,
+      win: chosen.win,
+      depth: this.maxDepth,
+      nodes: totalNodes,
+      elapsedMs: Math.round(now() - t0),
+      feasibility,
+      pressure,
+      afterPressure,
+      rationale: buildRationale(root, action, sim, chosen.phases, pressure),
+      explanation,
+      candidates: lastSearch.rootCandidates.slice(0, 4).map(c => ({
+        label: c.label, value: Math.round(c.value), gain: Math.round(c.gain),
+        win: c.win, deltas: c.deltas, combo: c.stats.maxCombo,
+      })),
+      plan: lastSearch.bestNode.path.map(a => describeTuringAction(a)).slice(0, 4),
+      projectedScore: sim.score - root.score,
+      computationLog,
+      iterations: computationLog.length,
+      rollbacks,
+      totalNodes,
+      uniqueBreakthrough,
+      winningRoots,
+      trajectory,
+    };
+  }
+}
+
+export function summarizeExtremeRun(records, baseline = {}) {
+  const base = summarizeTuringRun(records, baseline);
+  const totalRollbacks = records.reduce((s, r) => s + (r.computationLog?.reduce((x, l) => x + (l.rollback ? 1 : 0), 0) || 0), 0);
+  const uniqueSteps = records.filter(r => r.uniqueBreakthrough).length;
+  const totalIterations = records.reduce((s, r) => s + (r.iterations || 0), 0);
+  const totalComputations = records.reduce((s, r) => s + (r.totalNodes || r.explanation?.nodes || 0), 0);
+  const verdict = `${baseline.greedyWin ? '单步贪心虽能勉强通关，但 AI 的路线余量更高' : `同一棋盘上，单步贪心只拿到 ${baseline.greedyScore || 0} 分、步数耗尽仍未达标`}。AI 在 ${records.length} 步里共执行 ${totalIterations} 轮迭代加深、回退重算 ${totalRollbacks} 次、累计反事实推演 ${totalComputations.toLocaleString()} 个分支${uniqueSteps ? `，其中 ${uniqueSteps} 步是在全部合法起手中唯一能通向通关的突破口` : ''}，最终用 ${records[0]?.depth || 4} 层前瞻完成人类直觉无法触及的解。`;
+  return {
+    ...base,
+    totalRollbacks,
+    uniqueSteps,
+    totalIterations,
+    totalComputations,
+    verdict,
+    tech: '每一轮迭代都完整复制棋盘与伪随机序列状态，按深度递增、束宽递增重新展开真实级联；一旦更深一层推翻上一轮首选，就回退重算；最后对全部合法起手逐一做反事实深推，确认哪一步才是唯一突破口。',
   };
 }

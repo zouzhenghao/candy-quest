@@ -47,6 +47,7 @@ export class BoardRenderer {
     this.selected = null;
     this.hint = null;
     this.hintKind = 'hint';
+    this.trajectory = null;
     this.speed = 1;
     this.elapsed = 0;
     this.dpr = 1;
@@ -119,7 +120,8 @@ export class BoardRenderer {
 
   setSelected(pos) { this.selected = pos; }
   setHint(pair, kind = 'hint') { this.hint = pair; this.hintKind = kind; }
-  setSpeed(mult = 1) { this.speed = Math.max(0.25, Math.min(12, mult)); }
+  setTrajectory(data) { this.trajectory = data || null; }
+  setSpeed(mult = 1) { this.speed = Math.max(0.05, Math.min(12, mult)); }
 
   // 播放一个逻辑阶段，返回 Promise
   animatePhase(phase, engine) {
@@ -527,9 +529,76 @@ export class BoardRenderer {
       }
     }
 
+    // AI 推演轨迹：突破口、最终选择、后续路线、被剪枝候选
+    if (this.trajectory && this.trajectory.show !== false && !this.anim) {
+      this.drawTrajectory(ctx);
+    }
+
     this.effects.draw(ctx);
     ctx.restore();
     ctx.restore();
+  }
+
+  drawTrajectory(ctx) {
+    const tr = this.trajectory;
+    const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 4.5);
+    const line = (a, b, color, width, dash = [], alpha = 1) => {
+      const p = this.center(a.r, a.c), q = this.center(b.r, b.c);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = color; ctx.lineWidth = width;
+      ctx.setLineDash(dash); ctx.lineCap = 'round';
+      ctx.shadowColor = color; ctx.shadowBlur = dash.length ? 0 : 12;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+      ctx.restore();
+    };
+    const ring = (pos, color, alpha, width = 3) => {
+      const p = this.center(pos.r, pos.c);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = color; ctx.lineWidth = width;
+      ctx.shadowColor = color; ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, this.cell * (0.42 + pulse * 0.06), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    };
+    // 被反事实检验淘汰的起手：淡红虚线
+    if (tr.candidates) {
+      for (const c of tr.candidates) {
+        if (c.status === 'pruned') line(c.a, c.b, '#ff8fa3', 1.5, [4, 5], 0.32);
+        else if (c.status === 'alive') line(c.a, c.b, '#7ce0ff', 2, [5, 4], 0.55);
+      }
+    }
+    // 后续计划路线：紫色编号虚线
+    if (tr.plan && tr.plan.length > 1) {
+      tr.plan.slice(1, 4).forEach((step, i) => {
+        line(step.a, step.b, '#c49bff', 2.5, [6, 4], 0.72);
+        const p = this.center(step.a.r, step.a.c), q = this.center(step.b.r, step.b.c);
+        const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
+        ctx.save();
+        ctx.fillStyle = '#c49bff'; ctx.font = `900 ${Math.max(10, this.cell * 0.24)}px sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(`${i + 2}`, mx, my - this.cell * 0.12);
+        ctx.restore();
+      });
+    }
+    // 突破口 / 最终选择：金色双环 + 实线
+    const focus = tr.breakthrough || tr.chosen;
+    if (focus) {
+      line(focus.a, focus.b, '#ffd60a', 4, [], 0.72 + pulse * 0.28);
+      ring(focus.a, '#ffd60a', 0.6 + pulse * 0.4, 3.5);
+      ring(focus.b, '#ffd60a', 0.6 + pulse * 0.4, 3.5);
+      if (tr.breakthrough) {
+        const p = this.center(focus.a.r, focus.a.c);
+        ctx.save();
+        ctx.fillStyle = '#ffd60a'; ctx.shadowColor = '#ffd60a'; ctx.shadowBlur = 10;
+        ctx.font = `900 ${Math.max(11, this.cell * 0.3)}px sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('★', p.x, p.y - this.cell * 0.62);
+        ctx.restore();
+      }
+    }
   }
 
   // ---------- 糖果绘制 ----------

@@ -832,3 +832,149 @@ export function makeTuringLevel(stage, attempt = 0, salt = null) {
   };
 }
 
+// ============================================================
+// AI 极限突破：零道具 · 唯一突破口 · 必须反复迭代重算
+// ------------------------------------------------------------
+// 比图灵试炼高一档：单步贪心与 3 步浅前瞻全部失败，AI 必须迭代加深
+// 到 4~5 层、回退推翻前一轮首选、并逐一反事实检验全部合法起手，
+// 才能找出那条唯一通向通关的突破点。
+// 与图灵试炼共用同一套固定种子与回放基础设施，独立存档于 profile.limit。
+// ============================================================
+export const LIMIT = {
+  defaultOptions: {
+    moves: 6,
+    itemQuota: 0,
+    goalScale: 1,
+    depth: 4,
+    rounds: 3,
+    beam: 8,
+    speed: 0.1,
+    thinkMs: 1200,
+    showTrajectory: true,
+    showComputation: true,
+    showCandidates: true,
+    stepMode: false,
+  },
+  stages: [
+    {
+      name: '独木桥',
+      subtitle: '零道具 · 唯一破冰起手',
+      seedSalt: 2,
+      theme: 'ice',
+      colors: 6,
+      moves: 5,
+      itemQuota: 0,
+      goals: [{ kind: 'ice', target: 20 }, { kind: 'score', target: 11500 }],
+      starScores: [13500, 18000, 23000],
+      tutorial: '🔥 AI 极限突破：零道具、5 步、全盘仅一个突破口。人类直觉与 3 步浅前瞻都会走进死路，只有反复加深重算才能找到唯一破局起手。',
+      layout: [
+        '........',
+        '..2222..',
+        '..2112..',
+        '..1..1..',
+        '..1..1..',
+        '..2112..',
+        '..2222..',
+        '........',
+      ],
+    },
+    {
+      name: '零弹余地',
+      subtitle: '毒液扩散 · 无容错步数',
+      seedSalt: 0,
+      theme: 'swamp',
+      colors: 6,
+      moves: 5,
+      itemQuota: 0,
+      goals: [
+        { kind: 'poison', target: 11 },
+        { kind: 'ice', target: 13 },
+        { kind: 'score', target: 13100 },
+      ],
+      starScores: [15000, 20000, 26000],
+      tutorial: '毒液每步扩散、步数没有任何容错。AI 必须提前算到 4 层以后，才敢落下唯一有效的一手。',
+      layout: [
+        '........',
+        '.11.p.11',
+        '.1.p.p.1',
+        '..p11p..',
+        '..p11p..',
+        '.1.p.p.1',
+        '.11.p.11',
+        '........',
+      ],
+    },
+    {
+      name: '唯一解',
+      subtitle: '全机制叠加 · 全盘仅一条路',
+      seedSalt: 21,
+      theme: 'finale',
+      colors: 6,
+      moves: 5,
+      itemQuota: 0,
+      goals: [
+        { kind: 'poison', target: 10 },
+        { kind: 'ice', target: 12 },
+        { kind: 'bubble', target: 4 },
+        { kind: 'gift', target: 2 },
+        { kind: 'score', target: 11200 },
+      ],
+      starScores: [16000, 22000, 28000],
+      tutorial: '毒液、传送门、传送带、气泡、礼盒与冰层全部生效，零道具零容错。AI 要反复回退重算才能锁定唯一突破口。',
+      conveyors: [{ row: 4, dir: 1 }],
+      preSpecials: [{ r: 3, c: 3, special: SPECIAL.LINE_H }],
+      layout: [
+        '........',
+        '.11.p.11',
+        '..1oAo1.',
+        '..p.g.p.',
+        '........',
+        '..p.g.p.',
+        '..1oBo1.',
+        '.11.p.11',
+      ],
+    },
+  ],
+};
+
+export function makeLimitLevel(stage, attempt = 0, overrides = {}) {
+  const def = LIMIT.stages[stage];
+  if (!def && !overrides.custom) return null;
+  const base = def || LIMIT.stages[0];
+  const o = overrides || {};
+  const moves = Math.max(3, Math.min(12, Number(o.moves ?? base.moves) || base.moves));
+  const itemQuota = Math.max(0, Math.min(2, Number(o.itemQuota ?? base.itemQuota ?? 0) || 0));
+  const scale = Math.max(0.5, Math.min(2, Number(o.goalScale ?? 1) || 1));
+  const useSalt = o.salt ?? (def?.seedSalt ?? 0);
+  const customKey = o.custom
+    ? ((moves * 31 + itemQuota * 17 + Math.round(scale * 100) * 7 + (o.seedOffset || 0) * 1013904223) >>> 0)
+    : 0;
+  const seed = (0x4c494d49 ^ ((stage + 1) * 2654435761) ^ (attempt * 1013904223)
+    ^ (useSalt * 1597334677) ^ customKey) >>> 0;
+  return {
+    ...base,
+    ...(o.custom ? { name: '自定义极限棋盘', subtitle: `${moves} 步 · 道具 ${itemQuota} · 目标 ×${scale}`, theme: 'finale' } : {}),
+    id: 0,
+    turing: true,
+    limit: true,
+    custom: !!o.custom,
+    limitStage: stage,
+    limitSeed: seed,
+    turingSeed: seed,
+    itemQuota,
+    moves,
+    goals: base.goals.map(g => ({
+      ...g,
+      target: g.kind === 'score'
+        ? Math.round(g.target * scale / 100) * 100
+        : Math.max(1, Math.round(g.target * scale)),
+    })),
+    starScores: base.starScores.map(s => Math.round(s * scale / 100) * 100),
+    layout: [...base.layout],
+    chapter: 'AI 极限突破 · 唯一解',
+    tutorial: o.custom
+      ? `自定义极限：${moves} 步 · 道具上限 ${itemQuota} · 目标强度 ×${scale}。AI 始终零道具纯推演，看它如何用 ${o.depth || 4} 层迭代反复重算破局。`
+      : base.tutorial,
+  };
+}
+

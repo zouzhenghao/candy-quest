@@ -67,6 +67,7 @@
           </div>
           <div class="map-banner-right">
             <button class="btn btn-soft btn-turing" id="btnTuring">🤖 图灵试炼</button>
+            <button class="btn btn-soft btn-limit" id="btnLimit">🔥 AI 极限突破</button>
             <button class="btn btn-soft" id="btnDaily">📅 每日挑战</button>
             <button class="btn btn-soft" id="btnTimed">⏱ 限时冲刺</button>
             <button class="btn btn-soft" id="btnEndless">♾ 无尽挑战</button>
@@ -124,6 +125,7 @@
             <button class="energy-btn" id="btnStorm" disabled>🌟 甜蜜风暴</button>
           </div>
           <div class="ai-narration hidden" id="aiNarration" aria-live="polite"></div>
+          <div class="ai-compute-log hidden" id="aiComputeLog" aria-live="polite"></div>
         </header>
 
         <main class="board-stage" id="boardStage">
@@ -144,12 +146,17 @@
           <div class="replay-bar hidden" id="replayBar">
             <span class="replay-tag">🎬 AI 慢动作破局</span>
             <div class="replay-speeds">
+              <button data-replay-speed="0.05">0.05×</button>
+              <button data-replay-speed="0.1">0.1×</button>
               <button data-replay-speed="0.25">0.25×</button>
               <button data-replay-speed="0.5" class="sel">0.5×</button>
               <button data-replay-speed="1">1×</button>
             </div>
+            <button class="auto-btn" id="btnReplayStep" title="逐帧单步推进">▶|</button>
+            <button class="auto-btn" id="btnReplayTrace" title="显示 / 隐藏 AI 推演轨迹">🗺</button>
             <button class="auto-btn" id="btnReplayPause" title="暂停 / 继续">⏸</button>
             <button class="auto-btn" id="btnReplaySkip" title="跳过演示，直接看战术复盘">⏭</button>
+            <button class="auto-btn" id="btnReplayCustom" title="自定义 AI 极限模式">⚙️</button>
           </div>
           <div class="item-bar" id="itemBar"></div>
           <div class="bottom-tools">
