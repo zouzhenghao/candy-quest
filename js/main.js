@@ -175,10 +175,12 @@ class GameApp {
     document.getElementById('btnReplayCustom').onclick = () => { this.audio.play('click'); this.ui.showLimitCustom(this.turing.options); };
     document.getElementById('btnReplayPause').onclick = () => this.toggleReplayPause();
     document.getElementById('btnReplaySkip').onclick = () => this.skipTuringReplay();
+    document.getElementById('btnAiSideFold').onclick = () => { this.audio.play('click'); this.ui.toggleAiSide(); };
+    document.getElementById('btnAiSideOpen').onclick = () => { this.audio.play('click'); this.ui.toggleAiSide(false); };
     ['btnGlobalSound', 'btnMapSound', 'btnGameSound'].forEach(id => {
       document.getElementById(id).onclick = () => this.toggleQuickSound();
     });
-    window.addEventListener('resize', () => this.renderer.resize());
+    window.addEventListener('resize', () => { this.renderer.resize(); this.ui.syncAiSide(); });
     window.addEventListener('keydown', e => this.onShortcut(e));
     this.bindBoardInput();
   }
@@ -393,6 +395,9 @@ class GameApp {
     if (!replay && !this.turing.humanResult) this.turing.humanResult = null;
     clearTimeout(this.turing.timer);
     this.renderer.setTrajectory(null);
+    const aiSide = this.ui.el('aiSide');
+    aiSide?.classList.remove('folded');
+    aiSide?.classList.toggle('compact', window.innerWidth < 900);
     this.ui.hideTuringNarration();
     this.ui.updateReplayBar(null);
     this.audio.unlock();
@@ -440,6 +445,9 @@ class GameApp {
     this.turing.stepRunning = false;
     clearTimeout(this.turing.timer);
     this.renderer.setTrajectory(null);
+    const aiSide = this.ui.el('aiSide');
+    aiSide?.classList.remove('folded');
+    aiSide?.classList.toggle('compact', window.innerWidth < 900);
     this.ui.hideTuringNarration();
     this.ui.updateReplayBar(null);
     this.audio.unlock();
@@ -762,6 +770,11 @@ class GameApp {
     this.usedItemsThisLevel = false;
     this.clearIdle();
     this.effects.clear();
+    if (this.mode !== 'turing') {
+      this.turing.replay = false;
+      this.ui.updateReplayBar(null);
+      this.ui.hideTuringNarration();
+    }
     this.ui.showScreen('game');
     this.renderer.resize();
     this.renderer.setSelected(null);

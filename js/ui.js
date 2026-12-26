@@ -806,11 +806,41 @@ export class UI {
     modal.querySelector('#lcStart').onclick = () => { const v = read(); this.cb.onSaveLimitOptions(v, true); this.closeModal(); };
   }
 
+  // ---------- AI 推算台（右侧栏可见性与折叠同步） ----------
+  syncAiSide() {
+    const side = this.el('aiSide');
+    const wrap = this.el('gameWrap');
+    const visible = ['aiNarration', 'aiComputeLog', 'replayBar']
+      .some(id => { const n = this.el(id); return n && !n.classList.contains('hidden'); });
+    const narrow = window.innerWidth < 900;
+    if (this._aiSideNarrow !== undefined && this._aiSideNarrow !== narrow) {
+      side?.classList.toggle('compact', narrow);
+    }
+    this._aiSideNarrow = narrow;
+    const folded = !!side?.classList.contains('folded');
+    const compact = !!side?.classList.contains('compact');
+    side?.classList.toggle('hidden', !visible);
+    wrap?.classList.toggle('ai-side-open', visible && !folded);
+    this.el('btnAiSideOpen')?.classList.toggle('hidden', !(visible && folded && !narrow));
+    const foldBtn = this.el('btnAiSideFold');
+    if (foldBtn) foldBtn.textContent = narrow && compact ? '展开 ▾' : '收起 ▸';
+    if (visible && !folded) requestAnimationFrame(() => this.cb.onGameResize?.());
+  }
+
+  toggleAiSide(fold) {
+    const side = this.el('aiSide');
+    if (!side) return;
+    const key = window.innerWidth < 900 ? 'compact' : 'folded';
+    const next = typeof fold === 'boolean' ? fold : !side.classList.contains(key);
+    side.classList.toggle(key, next);
+    this.syncAiSide();
+  }
+
   // ---------- AI 逐步战术解说 ----------
   renderTuringNarration(analysis, pending = false, options = {}) {
     const box = this.el('aiNarration');
     if (!box) return;
-    if (!analysis) { box.classList.add('hidden'); return; }
+    if (!analysis) { box.classList.add('hidden'); this.syncAiSide(); return; }
     const e = analysis.explanation;
     const showCands = options.showCandidates !== false;
     const cands = showCands ? (analysis.candidates || []).map(c =>
@@ -832,13 +862,14 @@ export class UI {
       ${cands ? `<div class="ai-cands">${cands}</div>` : ''}
       ${!pending && analysis.plan?.length > 1 ? `<div class="ai-plan">🗺 后续路线：${esc(analysis.plan.slice(1).join(' → '))}</div>` : ''}`;
     box.classList.remove('hidden');
+    this.syncAiSide();
   }
 
   renderComputeLog(analysis, activeIndex = 0, options = {}) {
     const box = this.el('aiComputeLog');
     if (!box) return;
     const log = analysis?.computationLog || [];
-    if (!log.length || options.showComputation === false) { box.classList.add('hidden'); return; }
+    if (!log.length || options.showComputation === false) { box.classList.add('hidden'); this.syncAiSide(); return; }
     const rows = log.map((l, i) => `
       <div class="compute-row ${i === activeIndex ? 'active' : ''} ${l.rollback ? 'rollback' : ''} ${l.probe ? 'probe' : ''}">
         <b>${esc(l.headline)}</b>
@@ -850,21 +881,25 @@ export class UI {
       </div>${rows}`;
     box.classList.remove('hidden');
     box.querySelector('.compute-row.active')?.scrollIntoView({ block: 'nearest' });
+    this.syncAiSide();
   }
 
   hideComputeLog() {
     this.el('aiComputeLog')?.classList.add('hidden');
+    this.syncAiSide();
   }
 
   hideTuringNarration() {
     this.el('aiNarration')?.classList.add('hidden');
     this.hideComputeLog();
+    this.syncAiSide();
   }
 
   updateReplayBar(state) {
     const bar = this.el('replayBar');
     if (!bar) return;
     bar.classList.toggle('hidden', !state?.active);
+    this.syncAiSide();
     if (!state?.active) return;
     bar.querySelectorAll('[data-replay-speed]').forEach(b => {
       b.classList.toggle('sel', Number(b.dataset.replaySpeed) === state.speed);

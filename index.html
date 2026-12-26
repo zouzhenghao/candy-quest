@@ -88,7 +88,8 @@
 
     <!-- ================= 游戏主界面 ================= -->
     <section id="screen-game" class="screen">
-      <div class="game-wrap">
+      <div class="game-wrap" id="gameWrap">
+        <div class="game-main">
         <header class="game-top">
           <div class="game-top-row">
             <button class="icon-btn" id="btnGameBack" aria-label="返回关卡">←</button>
@@ -99,6 +100,7 @@
             <div class="game-top-right">
               <span class="turing-chip hidden" id="gameTuringChip">🤖 AI 级难度</span>
               <span class="assist-chip hidden" id="gameAssistChip">🛠 辅助</span>
+              <button class="icon-btn hidden" id="btnAiSideOpen" title="展开 AI 推算台" aria-label="展开 AI 推算台">🧠</button>
               <button class="icon-btn" id="btnGameSound" title="音效开关" aria-label="音效开关">🔊</button>
               <button class="icon-btn" id="btnGameMenu" title="暂停" aria-label="暂停">⏸</button>
             </div>
@@ -124,8 +126,6 @@
             <div class="energy-track"><div class="energy-fill" id="energyFill"></div></div>
             <button class="energy-btn" id="btnStorm" disabled>🌟 甜蜜风暴</button>
           </div>
-          <div class="ai-narration hidden" id="aiNarration" aria-live="polite"></div>
-          <div class="ai-compute-log hidden" id="aiComputeLog" aria-live="polite"></div>
         </header>
 
         <main class="board-stage" id="boardStage">
@@ -143,6 +143,30 @@
         </main>
 
         <footer class="game-bottom">
+          <div class="item-bar" id="itemBar"></div>
+          <div class="bottom-tools">
+            <button class="btn btn-tool" id="btnHint">💡 提示</button>
+            <button class="btn btn-tool" id="btnRestart">🔄 重来</button>
+          </div>
+          <div class="turing-bottom hidden" id="turingBottom">
+            <div class="turing-bottom-note">🤖 图灵试炼 · 零道具纯推演，人类直觉几乎无法通关</div>
+            <div class="turing-bottom-actions">
+              <button class="btn btn-tool" id="btnTuringRestart">🔄 自己重试</button>
+              <button class="btn btn-turing-go" id="btnTuringAI">🎬 看 AI 慢动作破局</button>
+            </div>
+          </div>
+        </footer>
+        </div>
+
+        <aside class="ai-side hidden" id="aiSide" aria-label="AI 推算台">
+          <div class="ai-side-head">
+            <span class="ai-side-title">🧠 AI 推算台</span>
+            <button class="ai-side-fold" id="btnAiSideFold" title="收起推算台，让棋盘更大">收起 ▸</button>
+          </div>
+          <div class="ai-side-body">
+            <div class="ai-narration hidden" id="aiNarration" aria-live="polite"></div>
+            <div class="ai-compute-log hidden" id="aiComputeLog" aria-live="polite"></div>
+          </div>
           <div class="replay-bar hidden" id="replayBar">
             <span class="replay-tag">🎬 AI 慢动作破局</span>
             <div class="replay-speeds">
@@ -158,19 +182,7 @@
             <button class="auto-btn" id="btnReplaySkip" title="跳过演示，直接看战术复盘">⏭</button>
             <button class="auto-btn" id="btnReplayCustom" title="自定义 AI 极限模式">⚙️</button>
           </div>
-          <div class="item-bar" id="itemBar"></div>
-          <div class="bottom-tools">
-            <button class="btn btn-tool" id="btnHint">💡 提示</button>
-            <button class="btn btn-tool" id="btnRestart">🔄 重来</button>
-          </div>
-          <div class="turing-bottom hidden" id="turingBottom">
-            <div class="turing-bottom-note">🤖 图灵试炼 · 零道具纯推演，人类直觉几乎无法通关</div>
-            <div class="turing-bottom-actions">
-              <button class="btn btn-tool" id="btnTuringRestart">🔄 自己重试</button>
-              <button class="btn btn-turing-go" id="btnTuringAI">🎬 看 AI 慢动作破局</button>
-            </div>
-          </div>
-        </footer>
+        </aside>
       </div>
     </section>
   </div>
