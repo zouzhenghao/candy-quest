@@ -7,21 +7,32 @@
 import { ROWS, COLS, RAINBOW_TYPE, SPECIAL } from './config.js';
 import { BoardEngine } from './board.js';
 
-function makeRng(seed) {
+export function makeRng(seed) {
   let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
+  const fn = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
     return s / 4294967296;
   };
+  fn.getState = () => s;
+  fn.setState = (v) => { s = v >>> 0; };
+  return fn;
 }
 
 // 在不触发 init() 的前提下完整复制引擎状态
-export function cloneEngine(engine) {
+// 若源引擎使用可导出状态的伪随机源，则克隆后随机序列与真实对局严格同步，
+// 使前瞻搜索能够精确复现未来补位、毒液蔓延与自动洗牌。
+export function cloneEngine(engine, seed = null) {
   const c = Object.create(BoardEngine.prototype);
   c.level = engine.level;
   c.rows = engine.rows;
   c.cols = engine.cols;
-  c.rng = makeRng(0x9e3779b9 ^ (engine.score * 31 + engine.movesLeft * 17));
+  const baseSeed = seed === null
+    ? (0x9e3779b9 ^ (engine.score * 31 + engine.movesLeft * 17))
+    : seed;
+  c.rng = makeRng(baseSeed);
+  if (seed === null && typeof engine.rng?.getState === 'function') {
+    c.rng.setState(engine.rng.getState());
+  }
   c.nextGemId = engine.nextGemId;
   c.movesLeft = engine.movesLeft;
   c.score = engine.score;

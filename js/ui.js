@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 界面渲染与弹层管理
 // ============================================================
-import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, goalText } from './config.js';
+import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, goalText } from './config.js';
 
 const THEME_ACCENTS = {
   meadow: '#ff7aa2', ice: '#4cc9f0', garden: '#52d681',
@@ -228,13 +228,15 @@ export class UI {
   }
 
   updateHUD(engine, profile) {
-    this.el('gameLevelNum').textContent = engine.level.endless
-      ? '♾ 无尽挑战 · 冲刺最高分'
-      : engine.level.timed
-        ? '⏱ 限时冲刺 · 争分夺秒'
-        : engine.level.daily
-          ? `📅 ${engine.level.name}`
-          : `第 ${engine.level.id} 关 · ${engine.level.chapter}`;
+    this.el('gameLevelNum').textContent = engine.level.turing
+      ? `🤖 图灵试炼 ${engine.level.turingStage + 1} / ${TURING.stages.length} · AI 级难度`
+      : engine.level.endless
+        ? '♾ 无尽挑战 · 冲刺最高分'
+        : engine.level.timed
+          ? '⏱ 限时冲刺 · 争分夺秒'
+          : engine.level.daily
+            ? `📅 ${engine.level.name}`
+            : `第 ${engine.level.id} 关 · ${engine.level.chapter}`;
     this.el('gameLevelName').textContent = engine.level.name;
     this.el('gameMoves').textContent = engine.level.timed
       ? `${Math.ceil(engine.timeLeft ?? 0)}s`
@@ -250,7 +252,8 @@ export class UI {
     this.updateEnergy(engine);
     const chip = this.el('gameAssistChip');
     const banner = this.el('assistBanner');
-    const show = this.store.assistUnlocked && profile.assistEnabled;
+    const isTuring = !!engine.level.turing;
+    const show = !isTuring && this.store.assistUnlocked && profile.assistEnabled;
     chip.classList.toggle('hidden', !show);
     banner.classList.toggle('hidden', !show || this.autoRunning);
     if (show) {
@@ -258,6 +261,14 @@ export class UI {
       chip.onclick = () => this.cb.onOpenAssist();
       chip.style.cursor = 'pointer';
     }
+    // 图灵试炼：禁用道具与提示，人类与 AI 在完全相同的零道具条件下比较推演能力
+    this.el('gameTuringChip')?.classList.toggle('hidden', !isTuring);
+    this.el('itemBar')?.classList.toggle('hidden', isTuring);
+    this.el('turingBottom')?.classList.toggle('hidden', !isTuring);
+    this.el('energyRow')?.classList.toggle('hidden', isTuring);
+    this.el('starProgress')?.classList.toggle('hidden', isTuring);
+    document.querySelector('.turing-bottom-note')?.classList.toggle('hidden', isTuring);
+    document.querySelector('.bottom-tools')?.classList.toggle('hidden', isTuring);
   }
 
   updateStarProgress(engine) {
@@ -637,5 +648,145 @@ export class UI {
       </div>
       <div class="modal-actions"><button class="btn btn-primary" id="guideClose">明白了</button></div>`)
       .querySelector('#guideClose').onclick = () => this.closeModal();
+  }
+
+  // ---------- 图灵试炼：AI 级难度入口 ----------
+  showTuringBoard() {
+    const p = this.store.activeProfile;
+    const rec = p?.turing || {};
+    let selected = TURING.stages.findIndex((_, i) => !rec[i]?.aiSolved);
+    if (selected < 0) selected = 0;
+    const html = `
+      <h2>🤖 图灵试炼 · AI 级难度</h2>
+      <p class="modal-sub">零道具 · 6 色 · 6~7 步 · 多目标极限，只有深度前瞻才能通关</p>
+      <div class="turing-hero">
+        <strong>为什么这一关「只有 AI 能过」？</strong>
+        <p>步数与目标按多步搜索的能力上限标定：人类直觉与单步贪心在同一棋盘上都会步数耗尽，而 AI 会推演未来 3 步，提前铺垫特效糖、卡准风暴时机，让一次消除同时击穿多个目标。你可以先手动挑战；一旦失败，AI 会自动从同一起始棋盘以 <b>0.5× 慢动作</b>演示破局，并逐步讲解用了什么方法。</p>
+      </div>
+      ${TURING.stages.map((s, i) => {
+        const r = rec[i] || {};
+        return `<div class="turing-stage-card ${i === selected ? 'sel' : ''}" data-turing-stage="${i}">
+          <div class="turing-stage-no">${i + 1}</div>
+          <div class="turing-stage-info">
+            <strong>${esc(s.name)}</strong>
+            <small>${esc(s.subtitle)} · ${s.moves} 步 · ${s.goals.map(goalText).join(' / ')}</small>
+          </div>
+          <div class="turing-stage-badges">
+            <span class="turing-badge-ai">${r.aiSolved ? `🤖 已求解 ${r.aiBest}` : '🤖 待求解'}</span>
+            <span class="turing-badge-human">${r.humanWins ? `👤 人类通关 ${r.humanWins} 次` : r.humanBest ? `👤 最佳 ${r.humanBest}` : '👤 未通关'}</span>
+          </div>
+        </div>`;
+      }).join('')}
+      <div class="turing-mode-actions">
+        <button class="btn btn-primary" id="tuManual">✊ 手动挑战</button>
+        <button class="btn btn-turing-go" id="tuReplay">🎬 看 AI 慢动作求解</button>
+      </div>
+      <div class="modal-actions"><button class="btn btn-soft" id="tuClose">返回</button></div>`;
+    const modal = this.openModal(html);
+    modal.querySelectorAll('[data-turing-stage]').forEach(card => card.onclick = () => {
+      selected = Number(card.dataset.turingStage);
+      modal.querySelectorAll('[data-turing-stage]').forEach(c => c.classList.remove('sel'));
+      card.classList.add('sel');
+    });
+    modal.querySelector('#tuClose').onclick = () => this.closeModal();
+    modal.querySelector('#tuManual').onclick = () => { this.closeModal(); this.cb.onStartTuring(selected, false); };
+    modal.querySelector('#tuReplay').onclick = () => { this.closeModal(); this.cb.onStartTuring(selected, true); };
+  }
+
+  // ---------- AI 逐步战术解说 ----------
+  renderTuringNarration(analysis, pending = false) {
+    const box = this.el('aiNarration');
+    if (!box) return;
+    if (!analysis) { box.classList.add('hidden'); return; }
+    const e = analysis.explanation;
+    const cands = (analysis.candidates || []).map(c =>
+      `<span class="ai-cand ${c.label === analysis.chosenLabel ? 'pick' : ''}">${esc(c.label)} ${c.win ? '✓通关' : `+${c.gain}`}</span>`).join('');
+    box.innerHTML = `
+      <div class="ai-nar-head">
+        <span class="ai-method">${esc(e.method)}</span>
+        <span class="ai-meta">${pending ? '推演中…' : `前瞻 ${e.depth} 层 · ${e.nodes} 分支 · 可行度 ${analysis.feasibility}%`}</span>
+      </div>
+      <div class="ai-headline">${esc(pending ? `AI 正在推演：${e.headline}` : e.headline)}</div>
+      <div class="ai-why">${esc(e.why)}</div>
+      <div class="ai-effect">📈 ${esc(e.effect)}</div>
+      <div class="ai-lesson">💡 方法：${esc(e.lesson)}</div>
+      ${cands ? `<div class="ai-cands">${cands}</div>` : ''}
+      ${!pending && analysis.plan?.length > 1 ? `<div class="ai-plan">🗺 后续路线：${esc(analysis.plan.slice(1).join(' → '))}</div>` : ''}`;
+    box.classList.remove('hidden');
+  }
+
+  hideTuringNarration() {
+    this.el('aiNarration')?.classList.add('hidden');
+  }
+
+  updateReplayBar(state) {
+    const bar = this.el('replayBar');
+    if (!bar) return;
+    bar.classList.toggle('hidden', !state?.active);
+    if (!state?.active) return;
+    bar.querySelectorAll('[data-replay-speed]').forEach(b => {
+      b.classList.toggle('sel', Number(b.dataset.replaySpeed) === state.speed);
+    });
+    this.el('btnReplayPause').textContent = state.paused ? '▶' : '⏸';
+  }
+
+  // ---------- AI 慢动作破局后的战术复盘 ----------
+  showTuringReplayReview({ level, human, ai, summary, records }) {
+    const stepHtml = (records || []).map(r => {
+      const e = r.explanation;
+      return `<div class="review-step">
+        <b>第 ${r.step} 步 · ${esc(e.method)}</b>${e.divergence ? ' <span style="color:#d54d82">↗ 主动改道</span>' : ''}
+        <div>${esc(e.headline)}</div>
+        <small>${esc(e.effect)}</small>
+      </div>`;
+    }).join('');
+    const badges = (summary.methods || []).map(m =>
+      `<span class="ai-cand pick" style="margin:2px">${esc(m.name)} ×${m.count}</span>`).join('');
+    const html = `
+      <h2>🎬 AI 慢动作破局完成</h2>
+      <p class="modal-sub">第 ${level.turingStage + 1} 关 · ${esc(level.name)} · 人类 vs AI 同棋盘对照</p>
+      <div class="review-score-row">
+        <div class="review-score-box">
+          <strong>👤 人类本局</strong>
+          <span class="rv-num">${human?.score || 0}</span>
+          <small>${human?.win ? '通关！' : '步数耗尽，目标未达成'}</small>
+        </div>
+        <div class="review-score-box ai">
+          <strong>🤖 AI 深度求解</strong>
+          <span class="rv-num">${ai.score}</span>
+          <small>${ai.win ? `✅ 全部达成 · 用 ${records.length} 步` : '未达成'}</small>
+        </div>
+      </div>
+      <div style="text-align:left;margin:6px 0"><span style="font-size:11px;font-weight:900;color:#5a4a8a">AI 使用的战术：</span>${badges}</div>
+      <div class="review-steps">${stepHtml}</div>
+      <div class="review-note"><b>为什么人类做不到：</b>${esc(summary.verdict)}</div>
+      <div class="review-note"><b>AI 靠什么分析：</b>${esc(summary.tech)}</div>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="rvMap">关卡地图</button>
+        <button class="btn btn-ghost" id="rvRetry">✊ 我再试一次</button>
+        ${level.turingStage + 1 < TURING.stages.length ? '<button class="btn btn-turing-go" id="rvNext">下一试炼 ▶</button>' : ''}
+      </div>`;
+    const modal = this.openModal(html, { dismissible: false });
+    modal.querySelector('#rvMap').onclick = () => { this.closeModal(); this.cb.onBackToMap(); };
+    modal.querySelector('#rvRetry').onclick = () => { this.closeModal(); this.cb.onStartTuring(level.turingStage, false); };
+    modal.querySelector('#rvNext')?.addEventListener('click', () => {
+      this.closeModal(); this.cb.onStartTuring(level.turingStage + 1, true);
+    });
+  }
+
+  showTuringHumanWin({ level, score, aiBest }) {
+    const html = `
+      <h2>🏆 人类攻克图灵试炼！</h2>
+      <p class="modal-sub">第 ${level.turingStage + 1} 关 · ${esc(level.name)} · 零道具纯推演</p>
+      <div class="result-stars"><span class="result-star on">★</span><span class="result-star on">★</span><span class="result-star on">★</span></div>
+      <div class="result-score">${score}</div>
+      <div class="review-note" style="margin-top:10px">你完成了连单步贪心 AI 都过不去的极限关卡${aiBest ? `，本关 AI 求解成绩为 ${aiBest} 分` : ''}。想看看深度 AI 会怎么走？可以播放 0.5× 慢动作对照路线。</div>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="hwMap">关卡地图</button>
+        <button class="btn btn-turing-go" id="hwAI">🎬 看 AI 怎么过</button>
+      </div>`;
+    const modal = this.openModal(html, { dismissible: false });
+    modal.querySelector('#hwMap').onclick = () => { this.closeModal(); this.cb.onBackToMap(); };
+    modal.querySelector('#hwAI').onclick = () => { this.closeModal(); this.cb.onStartTuring(level.turingStage, true); };
   }
 }

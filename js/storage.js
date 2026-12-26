@@ -24,6 +24,7 @@ function defaultProfile(name, avatar) {
     endless: { best: 0, runs: [] },
     timed: { best: 0, runs: [] },
     daily: {},
+    turing: {},
     stats: {
       iceBroken: 0, snowCleared: 0, chainCleared: 0, stoneBroken: 0,
       poisonCleared: 0, bubblesPopped: 0, giftsOpened: 0, teleports: 0, stormsUsed: 0,
@@ -58,6 +59,7 @@ export class SaveStore {
         endless: { best: 0, runs: [], ...(p.endless || {}) },
         timed: { best: 0, runs: [], ...(p.timed || {}) },
         daily: p.daily || {},
+        turing: p.turing || {},
       }));
       if (!parsed.profiles.some(p => p.id === parsed.activeProfileId)) {
         parsed.activeProfileId = parsed.profiles[0]?.id || null;
@@ -249,6 +251,48 @@ export class SaveStore {
     }
     this.save();
     return { isBest, stars: p.daily[dateKey].stars };
+  }
+
+  // 图灵试炼：与主线进度、星币、成就完全隔离，独立记录人类挑战与 AI 求解成绩
+  recordTuringHuman(profileId, stage, { score = 0, win = false, stars = 0, movesLeft = 0 }) {
+    const p = this.data.profiles.find(x => x.id === profileId);
+    if (!p) return null;
+    p.turing = p.turing || {};
+    const prev = p.turing[stage] || {
+      humanBest: 0, humanStars: 0, humanWins: 0, humanAttempts: 0,
+      aiSolved: false, aiBest: 0, aiSteps: 0, aiNodes: 0,
+    };
+    p.turing[stage] = {
+      ...prev,
+      humanBest: Math.max(prev.humanBest || 0, score),
+      humanStars: Math.max(prev.humanStars || 0, stars),
+      humanWins: (prev.humanWins || 0) + (win ? 1 : 0),
+      humanAttempts: (prev.humanAttempts || 0) + 1,
+      lastMovesLeft: movesLeft,
+    };
+    this.save();
+    return p.turing[stage];
+  }
+
+  recordTuringAi(profileId, stage, { score = 0, steps = 0, nodes = 0, summary = null }) {
+    const p = this.data.profiles.find(x => x.id === profileId);
+    if (!p) return null;
+    p.turing = p.turing || {};
+    const prev = p.turing[stage] || {
+      humanBest: 0, humanStars: 0, humanWins: 0, humanAttempts: 0,
+      aiSolved: false, aiBest: 0, aiSteps: 0, aiNodes: 0,
+    };
+    p.turing[stage] = {
+      ...prev,
+      aiSolved: true,
+      aiBest: Math.max(prev.aiBest || 0, score),
+      aiSteps: steps,
+      aiNodes: nodes,
+      aiMethods: summary?.methods || [],
+      aiAt: Date.now(),
+    };
+    this.save();
+    return p.turing[stage];
   }
 
   checkAchievements(p, ctx = {}) {

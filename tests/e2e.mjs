@@ -53,6 +53,14 @@ async function drag(x1, y1, x2, y2) {
   }
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
 }
+async function waitApp(maxMs = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxMs) {
+    try { if (await evaluate(`!!window.__candyApp`)) return; } catch { /* 页面重载中 */ }
+    await sleep(100);
+  }
+  throw new Error('应用未能在重载后初始化');
+}
 async function waitIdle(maxMs = 9000) {
   const t0 = Date.now();
   while (Date.now() - t0 < maxMs) {
@@ -75,7 +83,7 @@ await send('Page.navigate', { url: `${BASE}/index.html?e2e=${Date.now()}` });
 await sleep(900);
 await evaluate(`localStorage.clear()`);
 await send('Page.reload');
-await sleep(700);
+await waitApp();
 
 console.log('1) 入口与新建玩家档案');
 await evaluate(`document.getElementById('btnNewProfile').click()`);
@@ -284,7 +292,7 @@ await evaluate(`(() => {
   localStorage.setItem('candy_quest_save_v1', JSON.stringify(raw));
 })()`);
 await send('Page.reload');
-await sleep(700);
+await waitApp();
 assert.deepEqual(await evaluate(`window.__candyApp.store.activeProfile.endless`), { best: 0, runs: [] }, '旧存档应自动补齐无尽字段');
 await evaluate(`window.__candyApp.startLevel(1, true)`);
 await waitIdle();

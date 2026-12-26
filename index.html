@@ -66,6 +66,7 @@
             <p id="mapProgressText">已通关 0 / 21 关</p>
           </div>
           <div class="map-banner-right">
+            <button class="btn btn-soft btn-turing" id="btnTuring">🤖 图灵试炼</button>
             <button class="btn btn-soft" id="btnDaily">📅 每日挑战</button>
             <button class="btn btn-soft" id="btnTimed">⏱ 限时冲刺</button>
             <button class="btn btn-soft" id="btnEndless">♾ 无尽挑战</button>
@@ -95,6 +96,7 @@
               <strong id="gameLevelName">糖果初遇</strong>
             </div>
             <div class="game-top-right">
+              <span class="turing-chip hidden" id="gameTuringChip">🤖 AI 级难度</span>
               <span class="assist-chip hidden" id="gameAssistChip">🛠 辅助</span>
               <button class="icon-btn" id="btnGameSound" title="音效开关" aria-label="音效开关">🔊</button>
               <button class="icon-btn" id="btnGameMenu" title="暂停" aria-label="暂停">⏸</button>
@@ -121,6 +123,7 @@
             <div class="energy-track"><div class="energy-fill" id="energyFill"></div></div>
             <button class="energy-btn" id="btnStorm" disabled>🌟 甜蜜风暴</button>
           </div>
+          <div class="ai-narration hidden" id="aiNarration" aria-live="polite"></div>
         </header>
 
         <main class="board-stage" id="boardStage">
@@ -138,10 +141,27 @@
         </main>
 
         <footer class="game-bottom">
+          <div class="replay-bar hidden" id="replayBar">
+            <span class="replay-tag">🎬 AI 慢动作破局</span>
+            <div class="replay-speeds">
+              <button data-replay-speed="0.25">0.25×</button>
+              <button data-replay-speed="0.5" class="sel">0.5×</button>
+              <button data-replay-speed="1">1×</button>
+            </div>
+            <button class="auto-btn" id="btnReplayPause" title="暂停 / 继续">⏸</button>
+            <button class="auto-btn" id="btnReplaySkip" title="跳过演示，直接看战术复盘">⏭</button>
+          </div>
           <div class="item-bar" id="itemBar"></div>
           <div class="bottom-tools">
             <button class="btn btn-tool" id="btnHint">💡 提示</button>
             <button class="btn btn-tool" id="btnRestart">🔄 重来</button>
+          </div>
+          <div class="turing-bottom hidden" id="turingBottom">
+            <div class="turing-bottom-note">🤖 图灵试炼 · 零道具纯推演，人类直觉几乎无法通关</div>
+            <div class="turing-bottom-actions">
+              <button class="btn btn-tool" id="btnTuringRestart">🔄 自己重试</button>
+              <button class="btn btn-turing-go" id="btnTuringAI">🎬 看 AI 慢动作破局</button>
+            </div>
           </div>
         </footer>
       </div>

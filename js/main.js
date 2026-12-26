@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 主控制器
 // ============================================================
-import { LEVELS, ITEMS, SPECIAL, ENDLESS, TIMED, makeEndlessLevel, makeTimedLevel, makeDailyLevel, todayKey } from './config.js';
+import { LEVELS, ITEMS, SPECIAL, ENDLESS, TIMED, TURING, makeEndlessLevel, makeTimedLevel, makeDailyLevel, makeTuringLevel, todayKey } from './config.js';
 import { BoardEngine } from './board.js';
 import { AudioEngine } from './audio.js';
 import { Effects } from './effects.js';
@@ -9,7 +9,8 @@ import { BoardRenderer } from './renderer.js';
 import { SaveStore } from './storage.js';
 import { UI } from './ui.js';
 import { AssistTrigger } from './cheats.js';
-import { AutoPlayer, describeAction } from './autoplay.js';
+import { AutoPlayer, cloneEngine, makeRng, describeAction } from './autoplay.js';
+import { TuringSolver, summarizeTuringRun } from './turing-ai.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -43,6 +44,12 @@ class GameApp {
       steps: 0, retries: 0, detail: '',
       timer: null, chainTimer: null,
     };
+    this.turing = {
+      active: false, stage: 0, attempt: 0,
+      replay: false, speed: 0.5, paused: false,
+      records: [], humanResult: null, token: 0,
+      timer: null,
+    };
 
     this.ui = new UI(this.store, {
       onSelectProfile: id => this.selectProfile(id),
@@ -51,12 +58,17 @@ class GameApp {
       onSelectLevel: id => this.startLevel(id),
       onBackToMap: () => this.backToMap(),
       onRetry: () => {
+        if (this.mode === 'turing') return this.startTuring(this.turing.stage, false, this.turing.attempt);
         if (this.mode === 'endless') return this.startEndless();
         if (this.mode === 'timed') return this.startTimed();
         if (this.mode === 'daily') return this.startDaily();
         return this.startLevel(this.levelId, true);
       },
       onNextLevel: () => this.startLevel(Math.min(LEVELS.length, this.levelId + 1)),
+      onStartTuring: (stage, replay) => this.startTuring(stage, replay),
+      onReplaySpeed: v => this.setReplaySpeed(v),
+      onReplayPause: () => this.toggleReplayPause(),
+      onReplaySkip: () => this.skipTuringReplay(),
       onResume: () => { this.paused = false; this.resetIdle(); },
       onToggleSetting: (k, v) => this.toggleSetting(k, v),
       onItemClick: id => this.onItemClick(id),
@@ -112,6 +124,7 @@ class GameApp {
     document.getElementById('btnMapBack').onclick = () => { this.audio.play('click'); this.ui.renderProfiles(); this.ui.showScreen('profiles'); };
     document.getElementById('btnSwitchProfile').onclick = () => { this.audio.play('click'); this.ui.renderProfiles(); this.ui.showScreen('profiles'); };
     document.getElementById('btnEndless').onclick = () => { this.audio.play('click'); this.ui.showEndlessBoard(); };
+    document.getElementById('btnTuring').onclick = () => { this.audio.play('click'); this.ui.showTuringBoard(); };
     document.getElementById('btnTimed').onclick = () => { this.audio.play('click'); this.ui.showTimedBoard(); };
     document.getElementById('btnDaily').onclick = () => { this.audio.play('click'); this.ui.showDailyBoard(todayKey(), this.store.activeProfile?.daily?.[todayKey()], makeDailyLevel()); };
     document.getElementById('btnGuide').onclick = () => { this.audio.play('click'); this.ui.showGuide(); };
@@ -128,7 +141,26 @@ class GameApp {
       this.ui.showPause(this.store.activeProfile);
     };
     document.getElementById('btnHint').onclick = () => this.showHint();
-    document.getElementById('btnRestart').onclick = () => { this.audio.play('click'); this.startLevel(this.levelId, true); };
+    document.getElementById('btnRestart').onclick = () => {
+      this.audio.play('click');
+      if (this.mode === 'turing') this.startTuring(this.turing.stage, false, this.turing.attempt);
+      else this.startLevel(this.levelId, true);
+    };
+    document.getElementById('btnTuringRestart').onclick = () => {
+      this.audio.play('click');
+      this.startTuring(this.turing.stage, false, this.turing.attempt);
+    };
+    document.getElementById('btnTuringAI').onclick = () => {
+      this.audio.play('click');
+      this.turing.humanResult = null;
+      this.startTuringReplay();
+    };
+    document.querySelectorAll('[data-replay-speed]').forEach(b => b.onclick = () => {
+      this.audio.play('click');
+      this.setReplaySpeed(Number(b.dataset.replaySpeed));
+    });
+    document.getElementById('btnReplayPause').onclick = () => this.toggleReplayPause();
+    document.getElementById('btnReplaySkip').onclick = () => this.skipTuringReplay();
     ['btnGlobalSound', 'btnMapSound', 'btnGameSound'].forEach(id => {
       document.getElementById(id).onclick = () => this.toggleQuickSound();
     });
@@ -141,21 +173,25 @@ class GameApp {
     if (e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA') return;
     if (document.querySelector('.modal-backdrop')) return;
     const k = e.key.toLowerCase();
-    if (k === 'h') this.showHint();
+    const turing = this.mode === 'turing';
+    if (k === 'h' && !turing) this.showHint();
     else if (k === 'r' && !e.repeat) {
       this.audio.play('click');
       this.ui.cb.onRetry();
-    } else if (k === 'escape' && this.engine && !this.busy) {
+    } else if (k === 'escape' && this.engine && !this.busy && !this.turing.replay) {
       this.audio.play('click');
       this.paused = true;
       this.ui.showPause(this.store.activeProfile);
-    } else if (k === 'e' && !e.repeat && this.engine?.canStorm()) {
+    } else if (k === 'e' && !e.repeat && !turing && this.engine?.canStorm()) {
       this.triggerStorm();
-    } else if (e.shiftKey && k === 'a' && this.store.assistUnlocked && !e.repeat) {
+    } else if (e.shiftKey && k === 'a' && this.store.assistUnlocked && !e.repeat && !turing) {
       this.autoControl(this.auto.running ? 'stop' : 'start');
     } else if (e.code === 'Space' && this.auto.running) {
       e.preventDefault();
       this.autoControl('pause');
+    } else if (e.code === 'Space' && this.turing.replay) {
+      e.preventDefault();
+      this.toggleReplayPause();
     }
   }
 
@@ -221,6 +257,14 @@ class GameApp {
     this.clearTimer();
     this.endlessMode = false;
     this.mode = 'level';
+    this.turing.token++;
+    this.turing.active = false;
+    this.turing.replay = false;
+    clearTimeout(this.turing.timer);
+    this.turing.timer = null;
+    this.ui.updateReplayBar(null);
+    this.ui.hideTuringNarration();
+    this.renderer.setSpeed(1);
     this.armedSwapFrom = null;
     this.busy = false; this.paused = false; this.engine = null;
     this.clearIdle();
@@ -271,6 +315,192 @@ class GameApp {
     return this.beginSession(makeDailyLevel(todayKey()), true);
   }
 
+  // ---------- 图灵试炼：AI 级难度与慢动作破局 ----------
+  async startTuring(stage, replay = false, attempt = 0) {
+    const level = makeTuringLevel(stage, attempt);
+    if (!level) return;
+    if (this.auto.running && !this.auto.chain) this.stopAuto(false);
+    this.clearTimer();
+    this.endlessMode = false;
+    this.mode = 'turing';
+    this.levelId = 0;
+    this.turing.token++;
+    const token = this.turing.token;
+    this.turing.active = true;
+    this.turing.stage = stage;
+    this.turing.attempt = attempt;
+    this.turing.replay = !!replay;
+    this.turing.paused = false;
+    this.turing.records = [];
+    if (!replay && !this.turing.humanResult) this.turing.humanResult = null;
+    clearTimeout(this.turing.timer);
+    this.ui.hideTuringNarration();
+    this.ui.updateReplayBar(null);
+    this.audio.unlock();
+    await this.beginSession(level, true);
+    if (token !== this.turing.token) return;
+    this.ui.updateReplayBar({ active: !!replay, speed: this.turing.speed, paused: false });
+    if (replay) {
+      this.ui.showTip('🎬 AI 慢动作破局：逐步展示推演理由与所用方法', 2200);
+      this.scheduleTuringReplayStep(650);
+    } else {
+      const rec = this.store.activeProfile?.turing?.[stage];
+      this.ui.showTip(`🤖 第 ${stage + 1} 关 · 零道具 ${level.moves} 步${rec?.aiSolved ? ` · AI 已求解 ${rec.aiBest} 分` : ''} · 过不去时 AI 会自动慢动作演示`, 4800);
+    }
+  }
+
+  // 人类失败或主动点击后，从同一棋盘种子启动 AI 慢动作演示
+  startTuringReplay() {
+    return this.startTuring(this.turing.stage, true, this.turing.attempt);
+  }
+
+  scheduleTuringReplayStep(ms) {
+    clearTimeout(this.turing.timer);
+    if (!this.turing.replay || this.turing.paused) return;
+    this.turing.timer = setTimeout(() => this.turingReplayStep(), ms);
+  }
+
+  async turingReplayStep() {
+    if (!this.turing.replay || this.turing.paused) return;
+    if (!this.engine || this.engine.status() !== 'playing' || this.busy || this.paused) {
+      this.scheduleTuringReplayStep(130);
+      return;
+    }
+    const token = this.turing.token;
+    let analysis = null;
+    try {
+      analysis = new TuringSolver(this.engine, { depth: 3, beam: 10, budgetMs: 900 }).analyze();
+    } catch (err) {
+      console.error('[turing-ai]', err);
+      this.stopTuringReplay(false);
+      this.ui.toast('AI 求解遇到异常');
+      return;
+    }
+    if (!analysis) { this.scheduleTuringReplayStep(200); return; }
+
+    // 先展示推演结论与高亮目标格，慢放停顿留足阅读解说的时间
+    this.ui.renderTuringNarration(analysis, true);
+    this.renderer.setHint(analysis.action.kind === 'swap' ? { a: analysis.action.a, b: analysis.action.b } : null, 'auto');
+    await sleep(Math.max(450, 950 / this.turing.speed));
+    if (token !== this.turing.token || !this.turing.replay) return;
+    while (this.turing.paused && token === this.turing.token) await sleep(120);
+    if (token !== this.turing.token || !this.turing.replay) return;
+
+    this.ui.renderTuringNarration(analysis, false);
+    this.turing.records.push({ step: this.turing.records.length + 1, explanation: analysis.explanation });
+    this.renderer.setSpeed(this.turing.speed);
+    this.renderer.setHint(null);
+    if (analysis.action.kind === 'storm') {
+      this.busy = true;
+      this.clearIdle();
+      this.audio.play('storm');
+      this.vibrate([40, 60, 40]);
+      await this.playPhases(this.engine.useStorm());
+    } else {
+      await this.attemptSwap(analysis.action.a, analysis.action.b);
+    }
+    if (token !== this.turing.token || !this.turing.replay) return;
+    if (this.engine && this.engine.status() === 'playing') {
+      this.scheduleTuringReplayStep(Math.max(120, 280 / this.turing.speed));
+    }
+  }
+
+  setReplaySpeed(v) {
+    this.turing.speed = v;
+    this.renderer.setSpeed(v);
+    this.ui.updateReplayBar({ active: this.turing.replay, speed: v, paused: this.turing.paused });
+  }
+
+  toggleReplayPause() {
+    if (!this.turing.replay) return;
+    this.turing.paused = !this.turing.paused;
+    this.renderer.setSpeed(this.turing.paused ? 0.25 : this.turing.speed);
+    this.ui.updateReplayBar({ active: true, speed: this.turing.speed, paused: this.turing.paused });
+    if (!this.turing.paused) this.scheduleTuringReplayStep(120);
+  }
+
+  stopTuringReplay(notify = true) {
+    this.turing.token++;
+    this.turing.replay = false;
+    this.turing.paused = false;
+    clearTimeout(this.turing.timer);
+    this.turing.timer = null;
+    this.renderer.setSpeed(1);
+    this.renderer.setHint(null);
+    this.ui.updateReplayBar(null);
+    this.ui.hideTuringNarration();
+    if (notify) this.ui.toast('AI 慢动作演示已结束', 'assist');
+  }
+
+  // 跳过动画但保留完整推演记录，直接给出战术复盘
+  skipTuringReplay() {
+    if (!this.turing.replay) return;
+    this.stopTuringReplay(false);
+    const sim = cloneEngine(this.engine);
+    const records = this.turing.records.slice();
+    let guard = sim.movesLeft + 2;
+    while (sim.status() === 'playing' && guard-- > 0) {
+      const a = new TuringSolver(sim, { depth: 3, beam: 10, budgetMs: 900 }).analyze();
+      if (!a) break;
+      records.push({ step: records.length + 1, explanation: a.explanation });
+      if (a.action.kind === 'storm') sim.useStorm();
+      else sim.resolveSwap(a.action.a, a.action.b);
+    }
+    const summary = summarizeTuringRun(records, this.computeTuringBaseline(sim.level));
+    const profile = this.store.activeProfile;
+    if (profile && sim.allGoalsMet()) {
+      this.store.recordTuringAi(profile.id, this.turing.stage, {
+        score: sim.score, steps: records.length, nodes: summary.totalNodes, summary,
+      });
+    }
+    this.ui.showTuringReplayReview({
+      level: sim.level,
+      human: this.turing.humanResult,
+      ai: { score: sim.score, win: sim.allGoalsMet() },
+      summary, records,
+    });
+  }
+
+  // 同一棋盘上单步贪心的表现，作为「人类直觉」的客观对照基线
+  computeTuringBaseline(level) {
+    const e = new BoardEngine(level, makeRng(level.turingSeed));
+    const ai = new AutoPlayer(e, { useItems: false });
+    let guard = level.moves + 2;
+    while (e.status() === 'playing' && guard-- > 0) {
+      const act = ai.chooseAction();
+      if (!act) break;
+      if (act.kind === 'storm') e.useStorm();
+      else e.resolveSwap(act.a, act.b);
+    }
+    return { greedyWin: e.allGoalsMet(), greedyScore: e.score };
+  }
+
+  finishTuringReplayWin() {
+    this.busy = true;
+    this.clearIdle();
+    this.clearTimer();
+    const engine = this.engine;
+    engine.finalizeWin();
+    const records = this.turing.records;
+    const summary = summarizeTuringRun(records, this.computeTuringBaseline(engine.level));
+    const profile = this.store.activeProfile;
+    if (profile) {
+      this.store.recordTuringAi(profile.id, this.turing.stage, {
+        score: engine.score, steps: records.length, nodes: summary.totalNodes, summary,
+      });
+    }
+    this.audio.play('win');
+    this.vibrate([30, 60, 30]);
+    this.effects.confetti(this.renderer.size, this.renderer.size, 90);
+    this.stopTuringReplay(false);
+    this.ui.showTuringReplayReview({
+      level: engine.level,
+      human: this.turing.humanResult,
+      ai: { score: engine.score, win: true },
+      summary, records,
+    });
+  }
+
   clearTimer() {
     if (this.timerInterval) { clearInterval(this.timerInterval); this.timerInterval = null; }
   }
@@ -310,7 +540,10 @@ class GameApp {
       if (!this.store.activeProfile) return; // 防止过程中切档
     }
 
-    this.engine = new BoardEngine(level);
+    // 图灵试炼使用固定种子的确定性随机源，保证 AI 前瞻模拟与真实执行完全一致
+    this.engine = level.turing
+      ? new BoardEngine(level, makeRng(level.turingSeed))
+      : new BoardEngine(level);
     if (this.store.assistUnlocked && p.assistEnabled) this.engine.assistUsed = true;
     this.renderer.setBoard(this.engine.snapshot(), level.theme, level);
     this.renderer.setSpeed(this.auto.running && !this.auto.paused ? this.auto.speed : 1);
@@ -341,7 +574,7 @@ class GameApp {
   resetIdle() {
     this.clearIdle();
     this.renderer.setHint(null);
-    if (!this.engine || this.busy || this.paused) return;
+    if (this.mode === 'turing' || !this.engine || this.busy || this.paused) return;
     this.idleTimer = setTimeout(() => {
       if (this.engine && !this.busy && !this.paused && this.engine.status() === 'playing') {
         const h = this.engine.findHint();
@@ -351,7 +584,7 @@ class GameApp {
   }
 
   showHint() {
-    if (!this.engine || this.busy || this.paused) return;
+    if (this.mode === 'turing' || !this.engine || this.busy || this.paused) return;
     this.audio.play('click');
     const h = this.engine.findHint();
     if (h) {
@@ -365,6 +598,7 @@ class GameApp {
   bindBoardInput() {
     const canvas = this.renderer.canvas;
     canvas.addEventListener('pointerdown', (e) => {
+      if (this.turing.replay) return;
       if (this.busy || this.paused || !this.engine || this.engine.status() !== 'playing') return;
       e.preventDefault();
       canvas.setPointerCapture?.(e.pointerId);
@@ -389,7 +623,7 @@ class GameApp {
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      if (!this.pointer || this.busy || this.paused) return;
+      if (this.turing.replay || !this.pointer || this.busy || this.paused) return;
       const dx = e.clientX - this.pointer.x, dy = e.clientY - this.pointer.y;
       const threshold = Math.max(16, this.renderer.cell * 0.28);
       if (Math.hypot(dx, dy) < threshold) return;
@@ -405,7 +639,7 @@ class GameApp {
     });
 
     const end = (e) => {
-      if (!this.pointer || this.busy || this.paused) return;
+      if (this.turing.replay || !this.pointer || this.busy || this.paused) return;
       const cell = this.renderer.pointToCell(e.clientX, e.clientY);
       const start = this.pointer;
       this.pointer = null;
@@ -563,10 +797,34 @@ class GameApp {
     const engine = this.engine;
     const mode = this.mode;
     const levelId = this.levelId;
+    if (mode === 'turing' && this.turing.replay) {
+      this.finishTuringReplayWin();
+      return;
+    }
     const bonus = engine.finalizeWin();
     const stars = engine.stars();
     const profile = this.store.activeProfile;
     const assistUsed = !!engine.assistUsed;
+    if (mode === 'turing') {
+      // 人类手动攻克 AI 级难度：独立记录，不污染主线关卡与成就
+      this.store.recordTuringHuman(profile.id, this.turing.stage, {
+        score: engine.score, win: true, stars, movesLeft: engine.movesLeft,
+      });
+      if (bonus.bonusPhases?.length) {
+        this.ui.showTip('🍬 剩余步数化作特效糖，连锁引爆！', 2400);
+        await this.playBonusPhases(bonus.bonusPhases);
+      }
+      if (this.engine !== engine) return;
+      this.audio.play('win');
+      this.vibrate([30, 60, 30]);
+      this.effects.confetti(this.renderer.size, this.renderer.size, 90);
+      setTimeout(() => {
+        if (this.engine !== engine) return;
+        const aiBest = this.store.activeProfile?.turing?.[this.turing.stage]?.aiBest || 0;
+        this.ui.showTuringHumanWin({ level: engine.level, score: engine.score, aiBest });
+      }, 620);
+      return;
+    }
     // 开心消消乐标志性结算：剩余步数变特效糖依次自动引爆
     if (bonus.bonusPhases?.length) {
       this.ui.showTip('🍬 剩余步数化作特效糖，连锁引爆！', 2400);
@@ -618,6 +876,21 @@ class GameApp {
     this.vibrate([50, 80, 50]);
     this.effects.shakeScreen(8);
     const engine = this.engine;
+    if (this.mode === 'turing') {
+      if (this.turing.replay) {
+        const nextAttempt = this.turing.attempt + 1;
+        this.ui.showTip('🤖 AI 换一组同难度棋盘继续推演…', 2600);
+        this.turing.timer = setTimeout(() => this.startTuring(this.turing.stage, true, nextAttempt), 900);
+        return;
+      }
+      const profile = this.store.activeProfile;
+      this.store.recordTuringHuman(profile.id, this.turing.stage, { score: engine.score, win: false, movesLeft: 0 });
+      this.turing.humanResult = { score: engine.score, win: false };
+      this.ui.showTip('🛑 人类直觉已到极限 · AI 即将以慢动作演示它如何破局…', 3400);
+      this.audio.play('warning');
+      this.turing.timer = setTimeout(() => this.startTuring(this.turing.stage, true, this.turing.attempt), 1150);
+      return;
+    }
     const assistUsed = !!engine.assistUsed;
     const p = this.store.activeProfile;
     let endlessRec = null;
@@ -667,7 +940,7 @@ class GameApp {
 
   // ---------- 道具系统 ----------
   onItemClick(id) {
-    if (this.busy || this.paused || !this.engine || this.engine.status() !== 'playing') return;
+    if (this.mode === 'turing' || this.busy || this.paused || !this.engine || this.engine.status() !== 'playing') return;
     const p = this.store.activeProfile;
     if (!p.items[id]) { this.audio.play('invalid'); this.ui.toast('道具不足，可在道具屋用星币兑换'); return; }
     this.audio.play('click');
@@ -779,7 +1052,7 @@ class GameApp {
 
   // ---------- 甜蜜能量风暴 ----------
   triggerStorm() {
-    if (this.busy || this.paused || !this.engine || !this.engine.canStorm()) return;
+    if (this.mode === 'turing' || this.busy || this.paused || !this.engine || !this.engine.canStorm()) return;
     this.busy = true;
     this.clearIdle();
     this.armedItem = null; this.armedSwapFrom = null;

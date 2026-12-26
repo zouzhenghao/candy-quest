@@ -725,3 +725,110 @@ export function makeDailyLevel(dateStr = todayKey()) {
     layout,
   };
 }
+
+// ============================================================
+// 图灵试炼：AI 级难度（人类直觉走法几乎无法通关，深度前瞻 AI 可稳定求解）
+// ------------------------------------------------------------
+// 使用固定随机种子，保证所有玩家面对同一批标准化棋盘，
+// 也让离线难度标定与线上实际执行严格一致。
+// 人类仍可手动挑战；点击「交给 AI 求解」即可观战深度求解器的实时推演。
+// ============================================================
+export const TURING = {
+  stages: [
+    {
+      name: '算力初醒',
+      subtitle: '双层冰阵 · 6 色极限',
+      seedSalt: 1,
+      theme: 'ice',
+      colors: 6,
+      moves: 6,
+      goals: [{ kind: 'ice', target: 20 }, { kind: 'score', target: 12000 }],
+      starScores: [14000, 19000, 25000],
+      tutorial: 'AI 级难度：步数与厚冰按多步前瞻能力标定，普通直觉走法难以达标。可手动挑战，或交给 AI 求解观战。',
+      layout: [
+        '........',
+        '..2222..',
+        '..2112..',
+        '..1..1..',
+        '..1..1..',
+        '..2112..',
+        '..2222..',
+        '........',
+      ],
+    },
+    {
+      name: '毒液矩阵',
+      subtitle: '毒液蔓延 · 厚冰夹击',
+      seedSalt: 1,
+      theme: 'swamp',
+      colors: 6,
+      moves: 7,
+      goals: [
+        { kind: 'poison', target: 10 },
+        { kind: 'ice', target: 12 },
+        { kind: 'score', target: 13000 },
+      ],
+      starScores: [15000, 20500, 26000],
+      tutorial: '毒液每步扩散，且必须同时破冰与净化。需要提前两三步规划连锁与特效路线。',
+      layout: [
+        '........',
+        '.11.p.11',
+        '.1.p.p.1',
+        '..p11p..',
+        '..p11p..',
+        '.1.p.p.1',
+        '.11.p.11',
+        '........',
+      ],
+    },
+    {
+      name: '图灵终局',
+      subtitle: '全机制叠加 · 终极求解',
+      seedSalt: 8,
+      theme: 'finale',
+      colors: 6,
+      moves: 6,
+      goals: [
+        { kind: 'poison', target: 8 },
+        { kind: 'ice', target: 10 },
+        { kind: 'bubble', target: 4 },
+        { kind: 'gift', target: 2 },
+      ],
+      starScores: [16000, 22000, 28000],
+      tutorial: '毒液、传送门、传送带、气泡、礼盒与冰层同时生效。只有连续多步推演才能找到唯一通关路线。',
+      conveyors: [{ row: 4, dir: 1 }],
+      preSpecials: [{ r: 3, c: 3, special: SPECIAL.LINE_H }],
+      layout: [
+        '........',
+        '.11.p.11',
+        '..1oAo1.',
+        '..p.g.p.',
+        '........',
+        '..p.g.p.',
+        '..1oBo1.',
+        '.11.p.11',
+      ],
+    },
+  ],
+};
+
+export function makeTuringLevel(stage, attempt = 0, salt = null) {
+  const def = TURING.stages[stage];
+  if (!def) return null;
+  // 固定种子 + 标定选出的盐值：同一试炼棋盘与补位完全可复现，
+  // 保证「单步贪心必败、多步前瞻必胜」的难度结论在线上严格成立
+  const useSalt = salt === null ? (def.seedSalt ?? 0) : salt;
+  const seed = (0x54555249 ^ ((stage + 1) * 2654435761) ^ (attempt * 1013904223) ^ (useSalt * 1597334677)) >>> 0;
+  return {
+    ...def,
+    id: 0,
+    turing: true,
+    turingStage: stage,
+    turingSeed: seed,
+    goals: def.goals.map(g => ({ ...g })),
+    starScores: [...def.starScores],
+    layout: [...def.layout],
+    chapter: '图灵试炼 · AI 级难度',
+  };
+}
+

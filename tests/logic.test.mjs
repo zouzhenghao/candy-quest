@@ -1,16 +1,8 @@
 import assert from 'node:assert/strict';
-import { LEVELS, ROWS, COLS, SPECIAL, TIMED, makeDailyLevel, makeTimedLevel } from '../js/config.js';
+import { LEVELS, ROWS, COLS, SPECIAL, TIMED, TURING, makeDailyLevel, makeTimedLevel, makeTuringLevel } from '../js/config.js';
 import { BoardEngine } from '../js/board.js';
-import { AutoPlayer, cloneEngine, describeAction } from '../js/autoplay.js';
-
-// 可复现伪随机
-function makeRng(seed) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
+import { AutoPlayer, cloneEngine, describeAction, makeRng } from '../js/autoplay.js';
+import { TuringSolver, assess, summarizeTuringRun } from '../js/turing-ai.js';
 
 function checkInvariants(engine, where) {
   for (let r = 0; r < ROWS; r++) {
@@ -327,6 +319,85 @@ test('每日挑战确定性生成，限时模式配置完整', () => {
   const t = makeTimedLevel();
   assert.equal(t.timed, true);
   assert.equal(t.timeLimit, TIMED.seconds);
+});
+
+function runTuringStrategy(level, strategy) {
+  const e = new BoardEngine(level, makeRng(level.turingSeed));
+  const greedy = strategy === 'greedy' ? new AutoPlayer(e, { useItems: false }) : null;
+  const solver = strategy === 'turing' ? new TuringSolver(e, { depth: 3, beam: 10, budgetMs: 900 }) : null;
+  let guard = level.moves + 2;
+  while (e.status() === 'playing' && guard-- > 0) {
+    let act = null;
+    if (strategy === 'hint') act = e.findHint();
+    else if (strategy === 'greedy') act = greedy.chooseAction();
+    else if (strategy === 'turing') act = solver.analyze()?.action;
+    if (!act) break;
+    if (act.kind === 'storm') e.useStorm();
+    else e.resolveSwap(act.a, act.b);
+  }
+  return { win: e.allGoalsMet(), score: e.score, engine: e };
+}
+
+test('图灵试炼配置合法、种子确定、目标可达', () => {
+  assert.equal(TURING.stages.length, 3);
+  for (let i = 0; i < TURING.stages.length; i++) {
+    const a = makeTuringLevel(i);
+    const b = makeTuringLevel(i);
+    assert.equal(JSON.stringify(a), JSON.stringify(b), `试炼 ${i + 1} 生成确定`);
+    assert.equal(a.turing, true);
+    assert.ok(a.moves > 0 && a.moves <= 8);
+    assert.equal(a.layout.length, ROWS);
+    for (const row of a.layout) assert.equal(row.length, COLS);
+    // 目标总量不得超过棋盘可提供的上限（冰/石/泡泡/礼盒按布局格子统计）
+    const counts = { '1': 0, '2': 0, X: 0, Y: 0, o: 0, g: 0 };
+    for (const row of a.layout) for (const ch of row) if (ch in counts) counts[ch]++;
+    const ceiling = {
+      ice: counts['1'] + counts['2'],
+      stone: counts.X + counts.Y,
+      bubble: counts.o,
+      gift: counts.g,
+    };
+    for (const g of a.goals) {
+      if (g.kind in ceiling) assert.ok(g.target <= ceiling[g.kind], `试炼 ${i + 1} ${g.kind} 目标可达`);
+    }
+    const e = new BoardEngine(a, makeRng(a.turingSeed));
+    assert.equal(e.findMatchGroups().length, 0, `试炼 ${i + 1} 初始无预匹配`);
+    assert.ok(e.hasValidMove(), `试炼 ${i + 1} 初始有可走步`);
+  }
+});
+
+test('图灵试炼难度标定：提示与单步贪心全败，深度前瞻 AI 全胜', () => {
+  for (let i = 0; i < TURING.stages.length; i++) {
+    const level = makeTuringLevel(i);
+    const h = runTuringStrategy(level, 'hint');
+    const g = runTuringStrategy(level, 'greedy');
+    const t = runTuringStrategy(level, 'turing');
+    assert.equal(h.win, false, `试炼 ${i + 1} 提示走法不能通关`);
+    assert.equal(g.win, false, `试炼 ${i + 1} 单步贪心不能通关`);
+    assert.equal(t.win, true, `试炼 ${i + 1} 深度前瞻 AI 稳定通关`);
+    assert.ok(t.score > g.score, `试炼 ${i + 1} AI 得分高于贪心基线`);
+  }
+});
+
+test('图灵试炼战术解说与复盘输出完整', () => {
+  const level = makeTuringLevel(0);
+  const e = new BoardEngine(level, makeRng(level.turingSeed));
+  const solver = new TuringSolver(e, { depth: 3, beam: 10, budgetMs: 900 });
+  const a = solver.analyze();
+  assert.ok(a.explanation, '产出逐步战术解说');
+  assert.ok(a.explanation.method.length > 0, '含方法标签');
+  assert.ok(a.explanation.headline.length > 0, '含动作解说');
+  assert.ok(a.explanation.why.includes('推演'), '含推演依据');
+  assert.ok(a.explanation.effect.length > 0, '含实际收益');
+  assert.ok(a.explanation.lesson.length > 0, '含方法论');
+  assert.ok(a.candidates.length >= 2 && a.plan.length >= 1);
+  assert.equal(typeof assess(e), 'number');
+  const summary = summarizeTuringRun(
+    [{ step: 1, explanation: a.explanation }],
+    { greedyWin: false, greedyScore: 5000 }
+  );
+  assert.ok(summary.methods.length > 0 && summary.verdict.includes('5000'));
+  assert.ok(summary.tech.includes('多步前瞻'));
 });
 
 console.log(`\n全部通过：${passed} 组测试`);
