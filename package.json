@@ -1,14 +1,15 @@
 {
   "name": "candy-quest",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
-  "description": "糖果奇缘 — 纯静态高品质三消闯关游戏（21 关 · 图灵试炼 · AI 极限突破迭代求解与 0.05× 超慢分镜 · 自定义模式 · 限时/每日/无尽）",
+  "description": "糖果奇缘 — 纯静态高品质三消闯关游戏（21 关 · 图灵试炼 · AI 极限突破深潜求解 · 12 张已标定随机极难棋局 · 普通辅助接入深潜算法 · 0.05× 超慢分镜 · 限时/每日/无尽）",
   "scripts": {
     "test": "node tests/logic.test.mjs",
     "test:e2e": "node tests/e2e.mjs",
     "test:turing": "node tests/turing-e2e.mjs",
     "test:limit": "node tests/limit-e2e.mjs",
+    "test:forge": "node tests/forge-e2e.mjs",
     "calibrate:limit": "node tests/calibrate-limit.mjs all 1"
   }
 }

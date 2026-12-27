@@ -26,10 +26,11 @@ function defaultProfile(name, avatar) {
     daily: {},
     turing: {},
     limit: {},
+    forged: { solved: 0, seeds: [] },
     stats: {
       iceBroken: 0, snowCleared: 0, chainCleared: 0, stoneBroken: 0,
       poisonCleared: 0, bubblesPopped: 0, giftsOpened: 0, teleports: 0, stormsUsed: 0,
-      rainbowCreated: 0, totalScore: 0, maxCombo: 0,
+      rainbowCreated: 0, totalScore: 0, maxCombo: 0, deepAutoWins: 0,
     },
     settings: { sfx: true, music: true, vibration: true },
     assistEnabled: false,
@@ -62,6 +63,7 @@ export class SaveStore {
         daily: p.daily || {},
         turing: p.turing || {},
         limit: p.limit || {},
+        forged: { solved: 0, seeds: [], ...(p.forged || {}) },
       }));
       if (!parsed.profiles.some(p => p.id === parsed.activeProfileId)) {
         parsed.activeProfileId = parsed.profiles[0]?.id || null;
@@ -322,6 +324,9 @@ export class SaveStore {
     if (p.stats.giftsOpened >= 10 || (ctx.engine?.stats.giftsOpened || 0) >= 10) grant('gift10');
     if (p.stats.stormsUsed >= 5 || (ctx.engine?.stats.stormsUsed || 0) >= 5) grant('storm5');
     if ((p.timed?.best || 0) >= 15000) grant('timed15k');
+    if (Object.values(p.limit || {}).some(r => r?.aiSolved)) grant('ai_breaker');
+    if ((p.forged?.solved || 0) >= 1) grant('forged_master');
+    if ((p.stats?.deepAutoWins || 0) >= 1) grant('deep_auto');
     return unlocked;
   }
 

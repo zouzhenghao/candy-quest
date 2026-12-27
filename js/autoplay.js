@@ -357,6 +357,30 @@ export class AutoPlayer {
 
     return best;
   }
+
+  // 深度求解入口（普通辅助自动游玩调用）：接入 AI 极限突破的迭代加深、
+  // 终局胜路验证与反事实纠错算法，而不是单步贪心。
+  // 同步的 chooseAction() 保持原贪心策略，供难度基线标定使用。
+  async chooseDeepAction(profile, options = {}) {
+    const engine = this.engine;
+    if (!engine || engine.status() !== 'playing') return null;
+    const { solveAssistAction } = await import('./turing-ai.js');
+    const analysis = solveAssistAction(engine, {
+      items: this.options.useItems === false ? {} : (profile?.items || {}),
+    }, options);
+    if (!analysis?.action) return null;
+    const act = { ...analysis.action };
+    if (act.kind === 'swap') {
+      act.reason = analysis.verifiedWin ? '深潜验证·锁定通关路线' : (analysis.explanation?.method || '深潜前瞻');
+    } else if (act.kind === 'storm') {
+      act.reason = '深潜求解·释放甜蜜能量风暴';
+    } else {
+      const names = { hammer: '糖果锤', broom: '全屏清扫', shuffle: '魔法洗牌' };
+      act.reason = `深潜求解·${names[act.item] || '道具'}`;
+    }
+    act._analysis = analysis;
+    return act;
+  }
 }
 
 export function describeAction(action) {

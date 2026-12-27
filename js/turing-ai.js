@@ -14,6 +14,11 @@
 // ============================================================
 import { ROWS, COLS, SPECIAL, GOAL_META, GEM_TYPES, goalText } from './config.js';
 import { cloneEngine } from './autoplay.js';
+import {
+  deepSolve, verifyWinPath, findWinningRoots, buildRootCandidates,
+  beamSearch as coreBeamSearch, describeTuringAction as describeCoreAction,
+} from './solver-core.js';
+
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -288,6 +293,7 @@ export class TuringSolver {
     this.beam = options.beam ?? 12;
     this.budgetMs = options.budgetMs ?? 900;
     this.allowStorm = options.allowStorm !== false;
+    this.verify = options.verify === true;
   }
 
   analyze() {
@@ -364,8 +370,19 @@ export class TuringSolver {
       if (terminal) break;
     }
 
-    const bestPathNode = terminal || layer[0];
-    const chosen = bestPathNode.rootRef || rootCandidates[0];
+    let bestPathNode = terminal || layer[0];
+    let chosen = bestPathNode.rootRef || rootCandidates[0];
+    // 胜路验证：浅层估值可能选到高分死路，对高估值起手滚动推演到终局纠错
+    if (this.verify && !bestPathNode.win) {
+      const found = findWinningRoots(root, rootCandidates.slice(0, 8), {
+        limit: 8, depth: 3, beam: 14, totalBudgetMs: Math.max(700, this.budgetMs * 1.4), stopAfter: 1,
+        allowStorm: this.allowStorm,
+      });
+      if (found.winners.length) {
+        chosen = rootCandidates.find(c => c.label === found.winners[0].label) || chosen;
+        nodes += found.nodes;
+      }
+    }
     const action = chosen.action;
     const sim = chosen.sim;
     const afterPressure = goalPressure(sim);
@@ -649,6 +666,7 @@ export class ExtremeSolver {
     this.budgetMs = options.budgetMs ?? 2200;
     this.allowStorm = options.allowStorm !== false;
     this.probe = options.probe !== false;
+    this.verify = options.verify === true;
   }
 
   analyze() {
@@ -735,6 +753,15 @@ export class ExtremeSolver {
 
     let chosen = lastSearch.bestNode.rootRef;
     let probeOverride = null;
+    if (this.verify && !lastSearch.bestNode.win && !winningRoots.length) {
+      const found = findWinningRoots(root, lastSearch.rootCandidates.slice(0, 14), {
+        limit: 14, depth: Math.min(3, this.maxDepth), beam: Math.max(14, this.baseBeam + 6),
+        totalBudgetMs: Math.max(900, this.budgetMs), stopAfter: 1,
+        allowStorm: this.allowStorm,
+      });
+      totalNodes += found.nodes;
+      winningRoots.push(...found.winners.map(w => w.label));
+    }
     if (winningRoots.length && !winningRoots.includes(chosen.label)) {
       const found = lastSearch.rootCandidates.find(c => c.label === winningRoots[0]);
       if (found) {
@@ -859,4 +886,161 @@ export function summarizeExtremeRun(records, baseline = {}) {
     verdict,
     tech: '每一轮迭代都完整复制棋盘与伪随机序列状态，按深度递增、束宽递增重新展开真实级联；一旦更深一层推翻上一轮首选，就回退重算；最后对全部合法起手逐一做反事实深推，确认哪一步才是唯一突破口。',
   };
+}
+
+// ============================================================
+// HyperSolver：线上实际使用的最强求解器
+// ------------------------------------------------------------
+// 在 solver-core.deepSolve 的基础上整合：
+//   - 短板感知估值 + 同层局面哈希去重（相同预算下看得更深更广）
+//   - 迭代加深 + 胜路早停（找到真实通关路线立即锁定）
+//   - 终局滚动验证纠错（束搜索没直接找到解时，对高估值起手逐一
+//     滚动推演到终局，确保「可解就一定能解出来」，而非高分死路）
+//   - 输出与 ExtremeSolver 完全兼容的解说 / 计算镜头 / 可视化轨迹
+// ============================================================
+export class HyperSolver {
+  constructor(engine, options = {}) {
+    this.engine = engine;
+    this.options = {
+      minDepth: options.minDepth ?? 2,
+      maxDepth: options.maxDepth ?? 5,
+      rounds: options.rounds ?? 3,
+      beam: options.beam ?? 10,
+      budgetMs: options.budgetMs ?? 2600,
+      allowStorm: options.allowStorm !== false,
+      extraActions: options.extraActions || null,
+      verifyFallback: options.verifyFallback !== false,
+      probe: options.probe === true,
+    };
+  }
+
+  analyze() {
+    const root = this.engine;
+    if (!root || root.status() !== 'playing') return null;
+    const res = deepSolve(root, this.options);
+    if (!res) return null;
+    const chosen = res.candidates.find(c => c.label === res.chosenLabel) || res.candidates[0];
+    const sim = chosen.sim;
+    const afterPressure = goalPressure(sim);
+    const gapImprovement = Math.max(0, res.pressure.slack - afterPressure.slack);
+    const greedyPick = res.candidates.slice().sort((a, b) => b.gain - a.gain)[0];
+    const feasibility = res.win || res.verifiedWin ? 100 : Math.round(
+      100 / (1 + Math.exp(-(res.pressure.slack + gapImprovement * 0.8) * 0.9))
+    );
+    const planActions = res.planActions || [chosen.action];
+    const explanation = explainAction({
+      action: chosen.action,
+      chosenLabel: chosen.label,
+      chosenStats: chosen.stats,
+      chosenDeltas: chosen.deltas,
+      greedyPickLabel: greedyPick.label,
+      greedyGain: Math.round(greedyPick.gain),
+      chosenGain: Math.round(chosen.gain),
+      win: res.win,
+      depth: res.depth,
+      nodes: res.totalNodes,
+      movesLeft: root.movesLeft,
+      pressure: res.pressure,
+      afterPressure,
+      projectedScore: sim.score - root.score,
+      plan: res.plan,
+      extreme: true,
+      uniqueBreakthrough: res.uniqueBreakthrough,
+      rollbacks: res.rollbacks,
+      rounds: res.iterations,
+    });
+    const unique = res.uniqueBreakthrough;
+    const trajectory = {
+      chosen: chosen.action.kind === 'swap' ? { a: chosen.action.a, b: chosen.action.b } : null,
+      breakthrough: unique && chosen.action.kind === 'swap' ? { a: chosen.action.a, b: chosen.action.b } : null,
+      plan: planActions.filter(a => a.kind === 'swap').map(a => ({ a: a.a, b: a.b })),
+      candidates: res.candidates.slice(0, 10)
+        .filter(c => c.action.kind === 'swap')
+        .map(c => ({
+          a: c.action.a, b: c.action.b,
+          status: c.label === chosen.label ? 'breakthrough'
+            : (res.winningRoots.includes(c.label) ? 'alive' : 'pruned'),
+        })),
+    };
+    return {
+      action: chosen.action,
+      chosenLabel: chosen.label,
+      value: res.value,
+      win: res.win,
+      verifiedWin: !!res.verifiedWin || !!res.win,
+      depth: res.depth,
+      nodes: res.totalNodes,
+      elapsedMs: res.elapsedMs,
+      feasibility,
+      pressure: res.pressure,
+      afterPressure,
+      rationale: buildRationale(root, chosen.action, sim, chosen.phases, res.pressure),
+      explanation,
+      candidates: res.candidates.slice(0, 4).map(c => ({
+        label: c.label, value: Math.round(c.value), gain: Math.round(c.gain),
+        win: c.win, deltas: c.deltas, combo: c.stats.maxCombo,
+      })),
+      plan: res.plan,
+      projectedScore: sim.score - root.score,
+      computationLog: res.computationLog,
+      iterations: res.iterations,
+      rollbacks: res.rollbacks,
+      totalNodes: res.totalNodes,
+      uniqueBreakthrough: res.uniqueBreakthrough,
+      winningRoots: res.winningRoots,
+      trajectory,
+      verified: res.verifiedWin,
+    };
+  }
+}
+
+// 普通辅助自动游玩的强算法入口：根据可用道具构造额外候选，交由 HyperSolver 深潜
+export function solveAssistAction(engine, profile, options = {}) {
+  // 先用纯交换求解：若已锁定真实通关路线，绝不浪费道具
+  const pure = new HyperSolver(engine, {
+    minDepth: 2,
+    maxDepth: options.maxDepth ?? 4,
+    rounds: options.rounds ?? 3,
+    beam: options.beam ?? 10,
+    budgetMs: Math.round((options.budgetMs ?? 1100) * 0.65),
+    verifyFallback: options.verifyFallback !== false,
+  }).analyze();
+  if (pure?.verifiedWin) return pure;
+
+  const items = profile?.items || {};
+  const extraActions = [];
+  const addItem = (item, cost, count) => {
+    if ((items[item] || 0) <= 0) return;
+    if (item === 'broom') extraActions.push({ kind: 'item', item: 'broom', _cost: cost });
+    if (item === 'shuffle') extraActions.push({ kind: 'item', item: 'shuffle', _cost: cost });
+  };
+  addItem('broom', 700, items.broom);
+  addItem('shuffle', 260, items.shuffle);
+  if (!extraActions.length) return pure;
+  if ((items.hammer || 0) > 0) {
+    // 仅挑选障碍/特殊糖密集格，避免道具枚举膨胀
+    const cells = [];
+    for (let r = 0; r < engine.rows; r++) for (let c = 0; c < engine.cols; c++) {
+      const cell = engine.cell(r, c);
+      const w = (cell.ice || 0) * 2 + (cell.snow ? 2 : 0) + (cell.chain ? 2 : 0)
+        + (cell.poison ? 4 : 0) + (cell.bubble ? 2 : 0) + (cell.gift ? 2 : 0)
+        + (cell.gem?.special ? 3 : 0);
+      if (w >= 2) cells.push({ r, c, w });
+    }
+    cells.sort((a, b) => b.w - a.w);
+    for (const p of cells.slice(0, 5)) extraActions.push({ kind: 'item', item: 'hammer', r: p.r, c: p.c, _cost: 520 });
+  }
+  const withItems = new HyperSolver(engine, {
+    minDepth: 2,
+    maxDepth: options.maxDepth ?? 4,
+    rounds: options.rounds ?? 3,
+    beam: options.beam ?? 10,
+    budgetMs: options.budgetMs ?? 1100,
+    verifyFallback: options.verifyFallback !== false,
+    extraActions,
+  }).analyze();
+  // 道具解若不能锁定胜路，且纯交换已有可用步骤，则保留道具
+  if (!withItems) return pure;
+  if (withItems.action?.kind === 'item' && !withItems.verifiedWin && pure?.action) return pure;
+  return withItems;
 }

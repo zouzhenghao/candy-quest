@@ -10,7 +10,7 @@ import { SaveStore } from './storage.js';
 import { UI } from './ui.js';
 import { AssistTrigger } from './cheats.js';
 import { AutoPlayer, cloneEngine, makeRng, describeAction } from './autoplay.js';
-import { TuringSolver, ExtremeSolver, summarizeTuringRun, summarizeExtremeRun } from './turing-ai.js';
+import { TuringSolver, ExtremeSolver, HyperSolver, summarizeTuringRun, summarizeExtremeRun } from './turing-ai.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -40,7 +40,7 @@ class GameApp {
     this._wasEnergyReady = false;
     this.auto = {
       running: false, paused: false, speed: 2,
-      useItems: true, chain: false,
+      useItems: true, chain: false, deep: true,
       steps: 0, retries: 0, detail: '',
       timer: null, chainTimer: null,
     };
@@ -72,6 +72,9 @@ class GameApp {
       onNextLevel: () => this.startLevel(Math.min(LEVELS.length, this.levelId + 1)),
       onStartTuring: (stage, replay) => this.startTuring(stage, replay),
       onStartLimit: (stage, replay, overrides) => this.startLimit(stage, replay, 0, overrides),
+      onStartForged: (index, replay) => this.startLimit(0, replay, 0, {
+        ...this.turing.options, randomMap: true, mapIndex: index, custom: false,
+      }),
       onOpenLimitCustom: () => this.ui.showLimitCustom(this.turing.options),
       onSaveLimitOptions: (opts, start) => this.saveLimitOptions(opts, start),
       onReplaySpeed: v => this.setReplaySpeed(v),
@@ -422,7 +425,8 @@ class GameApp {
     const isCustom = !!overrides?.custom;
     const levelOpts = isCustom
       ? { ...opts, custom: true }
-      : { depth: opts.depth, rounds: opts.rounds, beam: opts.beam };
+      : { depth: opts.depth, rounds: opts.rounds, beam: opts.beam,
+          ...(opts.randomMap ? { randomMap: true, mapIndex: opts.mapIndex } : {}) };
     const level = makeLimitLevel(stage, attempt, levelOpts);
     if (!level) return;
     if (this.auto.running && !this.auto.chain) this.stopAuto(false);
@@ -454,13 +458,16 @@ class GameApp {
     await this.beginSession(level, true);
     if (token !== this.turing.token) return;
     this.ui.updateReplayBar(this.replayBarState());
-    if (replay) {
+    if (level.forged) {
+      const c = level.calibration || {};
+      this.ui.showTip(`🎲 随机极难「${level.name}」· 提示/贪心/浅前瞻 0 通关 · AI 已标定真解 ${c.aiScore || 0} 分`, 4200);
+    } else if (replay) {
       this.ui.showTip(`🔥 AI 极限超慢分镜 · ${this.turing.speed}× · ${opts.depth} 层迭代加深 · 可点 ▶| 逐帧推进`, 2800);
-      this.scheduleTuringReplayStep(700);
     } else {
       const rec = this.store.activeProfile?.limit?.[stage];
       this.ui.showTip(`🔥 极限 ${stage + 1} · 零道具 ${level.moves} 步 · 人类过不去时 AI 将反复重算并超慢演示${rec?.aiSolved ? ` · AI 已破局 ${rec.aiBest} 分` : ''}`, 4800);
     }
+    if (replay) this.scheduleTuringReplayStep(700);
   }
 
   retryTuringChallenge() {
@@ -526,7 +533,7 @@ class GameApp {
     const token = this.turing.token;
     let analysis = null;
     try {
-      analysis = new TuringSolver(this.engine, { depth: 3, beam: 10, budgetMs: 900 }).analyze();
+      analysis = new TuringSolver(this.engine, { depth: 3, beam: 10, budgetMs: 900, verify: true }).analyze();
     } catch (err) {
       console.error('[turing-ai]', err);
       this.stopTuringReplay(false);
@@ -567,8 +574,9 @@ class GameApp {
     const opts = this.turing.options;
     let analysis = null;
     try {
-      analysis = new ExtremeSolver(this.engine, {
-        depth: opts.depth, rounds: opts.rounds, beam: opts.beam,
+      analysis = new HyperSolver(this.engine, {
+        minDepth: Math.max(2, opts.depth - 2),
+        maxDepth: opts.depth, rounds: opts.rounds, beam: opts.beam,
         budgetMs: Math.max(1800, 400 * opts.depth + 200 * opts.rounds),
       }).analyze();
     } catch (err) {
@@ -674,8 +682,8 @@ class GameApp {
     let guard = sim.movesLeft + 2;
     while (sim.status() === 'playing' && guard-- > 0) {
       const a = isLimit
-        ? new ExtremeSolver(sim, { depth: opts.depth, rounds: opts.rounds, beam: opts.beam, budgetMs: 1200 }).analyze()
-        : new TuringSolver(sim, { depth: 3, beam: 10, budgetMs: 900 }).analyze();
+        ? new HyperSolver(sim, { minDepth: 2, maxDepth: opts.depth, rounds: opts.rounds, beam: opts.beam, budgetMs: 1400 }).analyze()
+        : new TuringSolver(sim, { depth: 3, beam: 10, budgetMs: 900, verify: true }).analyze();
       if (!a) break;
       records.push({
         step: records.length + 1, explanation: a.explanation,
@@ -694,6 +702,14 @@ class GameApp {
       this.store.recordTuringAi(profile.id, this.turing.stage, {
         score: sim.score, steps: records.length, nodes: summary.totalNodes, summary,
       }, bucket);
+      if (sim.level.forged) {
+        const seed = sim.level.forgeSeed ?? 0;
+        profile.forged = profile.forged || { solved: 0, seeds: [] };
+        profile.forged.solved = (profile.forged.solved || 0) + 1;
+        profile.forged.seeds = [...new Set([...(profile.forged.seeds || []), seed])].slice(-30);
+      }
+      const ach = this.store.checkAchievements(profile, { engine: sim });
+      if (ach.length) this.store.save();
     }
     this.ui.showTuringReplayReview({
       level: sim.level,
@@ -732,6 +748,14 @@ class GameApp {
       this.store.recordTuringAi(profile.id, this.turing.stage, {
         score: engine.score, steps: records.length, nodes: summary.totalNodes, summary,
       }, isLimit ? 'limit' : 'turing');
+      if (engine.level.forged) {
+        const seed = engine.level.forgeSeed ?? 0;
+        profile.forged = profile.forged || { solved: 0, seeds: [] };
+        profile.forged.solved = (profile.forged.solved || 0) + 1;
+        profile.forged.seeds = [...new Set([...(profile.forged.seeds || []), seed])].slice(-30);
+      }
+      const ach = this.store.checkAchievements(profile, { engine });
+      if (ach.length) this.store.save();
     }
     this.audio.play('win');
     this.vibrate([30, 60, 30]);
@@ -1083,6 +1107,9 @@ class GameApp {
       await this.playBonusPhases(bonus.bonusPhases);
     }
     if (this.engine !== engine) return;
+    if (this.auto.deep && this.auto.running && profile?.stats) {
+      profile.stats.deepAutoWins = (profile.stats.deepAutoWins || 0) + 1;
+    }
     const { rewards, newAchievements } = this.store.recordWin(profile.id, levelId, {
       score: engine.score,
       stars,
@@ -1350,6 +1377,7 @@ class GameApp {
       auto: this.auto,
       autoOptions: {
         speed: this.auto.speed,
+        deep: this.auto.deep,
         useItems: this.auto.useItems,
         chain: this.auto.chain,
       },
@@ -1411,6 +1439,7 @@ class GameApp {
       running: this.auto.running,
       paused: this.auto.paused,
       speed: this.auto.speed,
+      deep: this.auto.deep,
       detail: detail ?? this.auto.detail,
     };
   }
@@ -1454,7 +1483,7 @@ class GameApp {
         this.startLevel(target, true);
       }
     }
-    this.ui.toast('🤖 自动游玩已启动', 'assist');
+    this.ui.toast('🧠 深潜自动游玩已启动（接入 AI 极限求解算法）', 'assist');
     this.scheduleAutoStep(240);
   }
 
@@ -1486,7 +1515,11 @@ class GameApp {
     const profile = this.store.activeProfile;
     let act = null;
     try {
-      act = new AutoPlayer(this.engine, { useItems: this.auto.useItems }).chooseAction(profile);
+      const player = new AutoPlayer(this.engine, { useItems: this.auto.useItems });
+      // 普通辅助自动游玩已接入 AI 极限的迭代加深 + 终局胜路验证算法
+      act = this.auto.deep
+        ? await player.chooseDeepAction(profile)
+        : player.chooseAction(profile);
     } catch (err) {
       console.error('[autoplay]', err);
       this.stopAuto(false);

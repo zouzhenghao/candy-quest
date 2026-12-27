@@ -2,6 +2,7 @@
 // 糖果奇缘 · 配置与关卡数据
 // 纯静态游戏，无任何外部依赖
 // ============================================================
+import { FORGED_LEVELS } from './forge-levels.js';
 
 export const ROWS = 8;
 export const COLS = 8;
@@ -57,6 +58,9 @@ export const ACHIEVEMENTS = [
   { id: 'gift10', name: '惊喜连连', icon: '🎁', desc: '累计打开 10 个礼盒' },
   { id: 'storm5', name: '甜蜜风暴', icon: '🌟', desc: '累计释放 5 次甜蜜能量风暴' },
   { id: 'timed15k', name: '争分夺秒', icon: '⏱️', desc: '限时冲刺单局达到 15000 分' },
+  { id: 'ai_breaker', name: '极限破局者', icon: '🤖', desc: '在 AI 极限突破中由深度 AI 完成一次破局' },
+  { id: 'forged_master', name: '随机极难征服者', icon: '🔥', desc: '由 AI 攻破任意一张随机锻造的极难棋盘' },
+  { id: 'deep_auto', name: '深潜自动驾驶', icon: '🧠', desc: '使用深潜自动游玩通关任意关卡' },
 ];
 
 export const AVATARS = ['🐻', '🐰', '🦊', '🐱', '🐼', '🦄', '🐸', '🐧'];
@@ -854,6 +858,8 @@ export const LIMIT = {
     showComputation: true,
     showCandidates: true,
     stepMode: false,
+    randomMap: false,
+    mapIndex: 0,
   },
   stages: [
     {
@@ -937,11 +943,40 @@ export const LIMIT = {
   ],
 };
 
+// 随机极难地图库：每张均由 level-forge.js 完整标定
+// （提示/贪心/3 步浅前瞻 0 通关 + HyperSolver 逐步终局验证通关）
+export { FORGED_LEVELS };
+
+export function makeForgedLevel(index = 0, options = {}) {
+  if (!FORGED_LEVELS.length) return null;
+  const i = ((Math.floor(index) % FORGED_LEVELS.length) + FORGED_LEVELS.length) % FORGED_LEVELS.length;
+  const entry = FORGED_LEVELS[i];
+  const src = entry.level;
+  return {
+    ...src,
+    id: 0,
+    turing: true,
+    limit: true,
+    forged: true,
+    custom: !!options.custom,
+    limitStage: i,
+    goals: src.goals.map(g => ({ ...g })),
+    starScores: [...src.starScores],
+    layout: [...src.layout],
+    calibration: { ...entry.calibration },
+    chapter: 'AI 极限突破 · 随机极难',
+  };
+}
+
 export function makeLimitLevel(stage, attempt = 0, overrides = {}) {
+  const o = overrides || {};
+  if (o.randomMap) {
+    const forged = makeForgedLevel(o.mapIndex ?? o.seedOffset ?? 0, { custom: !!o.custom });
+    if (forged) return forged;
+  }
   const def = LIMIT.stages[stage];
   if (!def && !overrides.custom) return null;
   const base = def || LIMIT.stages[0];
-  const o = overrides || {};
   const moves = Math.max(3, Math.min(12, Number(o.moves ?? base.moves) || base.moves));
   const itemQuota = Math.max(0, Math.min(2, Number(o.itemQuota ?? base.itemQuota ?? 0) || 0));
   const scale = Math.max(0.5, Math.min(2, Number(o.goalScale ?? 1) || 1));

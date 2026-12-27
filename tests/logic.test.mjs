@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { LEVELS, ROWS, COLS, SPECIAL, TIMED, TURING, LIMIT, makeDailyLevel, makeTimedLevel, makeTuringLevel, makeLimitLevel } from '../js/config.js';
+import { LEVELS, ROWS, COLS, SPECIAL, TIMED, TURING, LIMIT, FORGED_LEVELS, makeDailyLevel, makeTimedLevel, makeTuringLevel, makeLimitLevel, makeForgedLevel } from '../js/config.js';
 import { BoardEngine } from '../js/board.js';
 import { AutoPlayer, cloneEngine, describeAction, makeRng } from '../js/autoplay.js';
-import { TuringSolver, ExtremeSolver, assess, summarizeTuringRun, summarizeExtremeRun } from '../js/turing-ai.js';
+import { TuringSolver, ExtremeSolver, HyperSolver, assess, summarizeTuringRun, summarizeExtremeRun } from '../js/turing-ai.js';
+import { runHyperSolution } from '../js/level-forge.js';
 
 function checkInvariants(engine, where) {
   for (let r = 0; r < ROWS; r++) {
@@ -470,5 +471,69 @@ test('AI 极限求解器产出计算镜头、唯一突破口与极限复盘', ()
   assert.ok(summary.uniqueSteps === 1 && summary.totalIterations >= 3);
   assert.ok(summary.tech.includes('回退重算'));
 });
+
+test('随机极难锻造地图库：确定性、布局合法、难度标定完整', () => {
+  assert.ok(FORGED_LEVELS.length >= 10, '至少预锻 10 张随机极难地图');
+  for (let i = 0; i < FORGED_LEVELS.length; i++) {
+    const a = makeForgedLevel(i);
+    const b = makeForgedLevel(i);
+    assert.equal(JSON.stringify(a), JSON.stringify(b), `随机极难 #${i} 生成确定`);
+    assert.equal(a.forged, true);
+    assert.equal(a.itemQuota, 0);
+    assert.equal(a.layout.length, ROWS);
+    for (const row of a.layout) assert.equal(row.length, COLS);
+    const c = a.calibration;
+    assert.equal(c.hintWin, false, `随机极难 #${i} 提示走法 0 通关`);
+    assert.equal(c.greedyWin, false, `随机极难 #${i} 单步贪心 0 通关`);
+    assert.equal(c.shallowWin, false, `随机极难 #${i} 3 步浅前瞻 0 通关`);
+    assert.equal(c.aiWin, true, `随机极难 #${i} AI 真解验证通过`);
+    const e = new BoardEngine(a, makeRng(a.turingSeed));
+    assert.equal(e.findMatchGroups().length, 0, `随机极难 #${i} 初始无预匹配`);
+    assert.ok(e.hasValidMove(), `随机极难 #${i} 初始有可走步`);
+  }
+  const customRandom = makeLimitLevel(0, 0, { custom: true, randomMap: true, mapIndex: 3 });
+  assert.equal(customRandom.forged, true);
+  assert.equal(customRandom.forgeSeed, makeForgedLevel(3).forgeSeed);
+});
+
+test('HyperSolver 在固定极限关卡稳定通关且输出完整解说', () => {
+  for (let i = 0; i < LIMIT.stages.length; i++) {
+    const level = makeLimitLevel(i);
+    const e = new BoardEngine(level, makeRng(level.turingSeed));
+    let guard = level.moves + 2;
+    while (e.status() === 'playing' && guard-- > 0) {
+      const a = new HyperSolver(e, { maxDepth: 4, rounds: 3, beam: 8, budgetMs: 1800 }).analyze();
+      assert.ok(a?.action, `HyperSolver 极限 ${i + 1} 应产出动作`);
+      assert.ok(a.computationLog?.length >= 2 && a.explanation?.why, '含计算日志与解说');
+      assert.ok(a.trajectory?.candidates?.length > 0, '含可视化轨迹');
+      if (a.action.kind === 'storm') e.useStorm(); else e.resolveSwap(a.action.a, a.action.b);
+    }
+    assert.equal(e.allGoalsMet(), true, `HyperSolver 极限 ${i + 1} 稳定通关`);
+  }
+});
+
+test('随机极难地图 AI 正确率：全库 100% 通关', () => {
+  let wins = 0;
+  for (let i = 0; i < FORGED_LEVELS.length; i++) {
+    const r = runHyperSolution(makeForgedLevel(i), { maxDepth: 4, rounds: 3, beam: 10, budgetMs: 1600 });
+    if (r.win) wins++;
+    assert.equal(r.win, true, `随机极难 #${i} 深潜求解应稳定通关`);
+  }
+  assert.equal(wins, FORGED_LEVELS.length, '全部随机极难地图 100% 通关');
+});
+
+{
+  const level = LEVELS[2];
+  const e = new BoardEngine(level, makeRng(12345));
+  const player = new AutoPlayer(e, { useItems: true });
+  const act = await player.chooseDeepAction({ items: { hammer: 1, broom: 0, shuffle: 1 } });
+  assert.ok(act && act._analysis, '深潜入口产出带分析结果的动作');
+  assert.ok(act.reason.includes('深潜'), '动作说明标注深潜求解');
+  if (act.kind === 'swap') assert.equal(e.canSwap(act.a, act.b), true);
+  if (act.kind === 'item') assert.ok(['hammer', 'broom', 'shuffle'].includes(act.item));
+  assert.ok(player.chooseAction(), '同步贪心基线保持可用');
+  passed++;
+  console.log('  ✓ 普通辅助自动游玩已接入深潜求解算法');
+}
 
 console.log(`\n全部通过：${passed} 组测试`);

@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 界面渲染与弹层管理
 // ============================================================
-import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, LIMIT, goalText } from './config.js';
+import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, LIMIT, FORGED_LEVELS, makeForgedLevel, goalText } from './config.js';
 
 const THEME_ACCENTS = {
   meadow: '#ff7aa2', ice: '#4cc9f0', garden: '#52d681',
@@ -320,7 +320,8 @@ export class UI {
     const showAssist = this.store.assistUnlocked && this.store.activeProfile?.assistEnabled;
     banner?.classList.toggle('hidden', this.autoRunning || !showAssist);
     if (!state?.running) return;
-    this.el('autoLabel').textContent = state.paused ? '⏸ 自动已暂停' : `🤖 自动游玩 ${state.speed}×`;
+    this.el('autoLabel').textContent = state.paused ? '⏸ 自动已暂停'
+      : `${state.deep === false ? '🤖 自动游玩' : '🧠 深潜自动'} ${state.speed}×`;
     this.el('autoDetail').textContent = state.detail || '思考中…';
     this.el('btnAutoPause').textContent = state.paused ? '▶' : '⏸';
   }
@@ -512,13 +513,14 @@ export class UI {
           ${speeds.map(s => `<button data-speed="${s}" class="${autoOptions.speed === s ? 'sel' : ''}">${labels[s]}</button>`).join('')}
         </div>
         <div class="assist-checks">
+          <label><input type="checkbox" id="asDeep" ${autoOptions.deep !== false ? 'checked' : ''}> 🧠 深潜求解（AI 极限算法）</label>
           <label><input type="checkbox" id="asUseItems" ${autoOptions.useItems ? 'checked' : ''}> 允许使用道具</label>
           <label><input type="checkbox" id="asChain" ${autoOptions.chain ? 'checked' : ''}> 连续闯关</label>
         </div>
         <button class="btn btn-auto btn-block ${running ? 'stop' : ''}" id="asAutoRun">
           ${running ? '■ 停止自动游玩' : '▶ 开始自动游玩'}
         </button>
-        <div class="assist-auto-desc">自动模拟每一步的连锁、特殊糖与障碍收益，选择最优交换或道具并自动执行。连续闯关会在结算后自动进入下一关或重试。</div>
+        <div class="assist-auto-desc">默认启用「深潜求解」：直接接入 AI 极限突破的迭代加深、局面去重与终局胜路验证算法，每一步都优先锁定真正通向通关的路线；关闭则退回极速单步贪心。连续闯关会在结算后自动进入下一关或重试。</div>
       </div>
       <div class="assist-actions">
         <button class="btn btn-ghost" id="asToggle">${enabled ? '关闭辅助模式' : '开启辅助模式'}</button>
@@ -546,6 +548,7 @@ export class UI {
       modal.querySelectorAll('[data-speed]').forEach(x => x.classList.remove('sel'));
       b.classList.add('sel');
     });
+    modal.querySelector('#asDeep').onchange = e => this.cb.onAutoOption('deep', e.target.checked);
     modal.querySelector('#asUseItems').onchange = e => this.cb.onAutoOption('useItems', e.target.checked);
     modal.querySelector('#asChain').onchange = e => this.cb.onAutoOption('chain', e.target.checked);
     modal.querySelector('#asAutoRun').onclick = () => {
@@ -641,6 +644,8 @@ export class UI {
       ['🌟', '甜蜜能量', '消除积攒能量，满 100% 点击释放全屏风暴，不耗步数'],
       ['🧹', '全屏清扫', '道具：一次扫清全场糖果与一层障碍，不耗步数'],
       ['🍬', '剩余步数爆破', '通关后剩余步数自动变为特效糖依次引爆，冲刺三星'],
+      ['🔥', '随机极难锻造', '按种子随机生成 5~6 步零道具棋盘，经提示/贪心/浅前瞻 0 通关与深潜 AI 真解双重标定'],
+      ['🧠', '深潜求解算法', '迭代加深 + 局面去重 + 终局胜路验证：先算到终点再落子，普通辅助自动游玩亦已接入'],
     ];
     this.openModal(`
       <h2>📖 玩法图鉴</h2>
@@ -703,13 +708,20 @@ export class UI {
     const rec = p?.limit || {};
     let selected = LIMIT.stages.findIndex((_, i) => !rec[i]?.aiSolved);
     if (selected < 0) selected = 0;
+    let forgedIndex = Math.floor(Math.random() * Math.max(1, FORGED_LEVELS.length));
+    const forgedInfo = (idx) => {
+      const lv = makeForgedLevel(idx);
+      if (!lv) return '暂无随机极难地图';
+      const c = lv.calibration || {};
+      return `${lv.name} · ${lv.moves} 步 · ${lv.goals.map(goalText).join(' / ')} · AI ${c.aiScore || 0} 分真解验证 · 贪心仅 ${c.greedyScore || 0} 分`;
+    };
     const html = `
       <h2>🔥 AI 极限突破</h2>
       <p class="modal-sub">零道具 · 5 步 · 唯一突破口 · AI 必须反复迭代重算</p>
       <div class="limit-hero">
         <strong>和「图灵试炼」有什么不同？</strong>
         <p>图灵试炼让 AI 向前看 3 步；这里把道具压到 <b>0</b>、步数压到 <b>5</b>，随机走法、提示走法、单步贪心、甚至 3 步浅前瞻全部 0 通关。AI 必须在同一局面上<b>连续加深到 4 层、逐轮推翻上一轮首选、回退重算</b>，再对全部合法起手逐一做反事实检验，才能锁定那条唯一能通关的突破口。回放默认 <b>0.1× 超慢分镜</b>，把每一轮的计算过程放给你看。</p>
-        <div class="limit-stat"><span>🎯 唯一突破口</span><span>🔁 迭代加深 + 回退重算</span><span>🎬 0.05×~1× 超慢放</span><span>🗺 轨迹可开关</span></div>
+        <div class="limit-stat"><span>🎯 唯一突破口</span><span>🔁 迭代加深 + 回退重算</span><span>🎬 0.05×~1× 超慢放</span><span>🎲 随机极难已标定</span></div>
       </div>
       ${LIMIT.stages.map((s, i) => {
         const r = rec[i] || {};
@@ -725,33 +737,70 @@ export class UI {
           </div>
         </div>`;
       }).join('')}
+      <div class="turing-stage-card forged-card" data-forged="1">
+        <div class="turing-stage-no" style="background:linear-gradient(135deg,#8e2de2,#ff6b6b)">🎲</div>
+        <div class="turing-stage-info">
+          <strong>随机极难锻造 · ${FORGED_LEVELS.length} 张已标定棋局</strong>
+          <small id="liForgedInfo">${esc(forgedInfo(forgedIndex))}</small>
+        </div>
+        <div class="turing-stage-badges">
+          <span class="turing-badge-ai">🤖 AI 真解验证</span>
+          <span class="turing-badge-human">👤 直觉 0 通关</span>
+        </div>
+      </div>
       <div class="limit-mode-actions">
         <button class="btn btn-primary" id="liManual">✊ 手动挑战</button>
         <button class="btn btn-turing-go" id="liReplay">🎬 看 AI 反复计算</button>
+        <button class="btn btn-gold" id="liForgedRandom">🎲 换一张随机极难</button>
         <button class="btn btn-soft" id="liCustom">⚙️ 自定义极限</button>
       </div>
       <div class="modal-actions"><button class="btn btn-soft" id="liClose">返回</button></div>`;
     const modal = this.openModal(html);
+    const markSel = (card) => {
+      modal.querySelectorAll('[data-limit-stage],[data-forged]').forEach(c => c.classList.remove('sel'));
+      card?.classList.add('sel');
+    };
     modal.querySelectorAll('[data-limit-stage]').forEach(card => card.onclick = () => {
       selected = Number(card.dataset.limitStage);
-      modal.querySelectorAll('[data-limit-stage]').forEach(c => c.classList.remove('sel'));
-      card.classList.add('sel');
+      markSel(card);
     });
+    const forgedCard = modal.querySelector('[data-forged]');
+    forgedCard.onclick = () => { selected = 'forged'; markSel(forgedCard); };
+    modal.querySelector('#liForgedRandom').onclick = () => {
+      forgedIndex = (forgedIndex + 1 + Math.floor(Math.random() * Math.max(1, FORGED_LEVELS.length - 1))) % Math.max(1, FORGED_LEVELS.length);
+      modal.querySelector('#liForgedInfo').textContent = forgedInfo(forgedIndex);
+      selected = 'forged';
+      markSel(forgedCard);
+    };
+    const startSelected = (replay) => {
+      this.closeModal();
+      if (selected === 'forged') this.cb.onStartForged(forgedIndex, replay);
+      else this.cb.onStartLimit(selected, replay);
+    };
     modal.querySelector('#liClose').onclick = () => this.closeModal();
-    modal.querySelector('#liManual').onclick = () => { this.closeModal(); this.cb.onStartLimit(selected, false); };
-    modal.querySelector('#liReplay').onclick = () => { this.closeModal(); this.cb.onStartLimit(selected, true); };
+    modal.querySelector('#liManual').onclick = () => startSelected(false);
+    modal.querySelector('#liReplay').onclick = () => startSelected(true);
     modal.querySelector('#liCustom').onclick = () => { this.closeModal(); this.cb.onOpenLimitCustom(); };
   }
 
   // ---------- 自定义极限模式（步数 / 道具配额 / 目标强度 / AI 算力 / 回放与轨迹） ----------
   showLimitCustom(opts = {}) {
     const o = { ...LIMIT.defaultOptions, ...opts };
+    let forgedIndex = o.mapIndex || 0;
+    const forgedLabel = () => {
+      const lv = makeForgedLevel(forgedIndex);
+      if (!lv) return '';
+      const c = lv.calibration || {};
+      return `${lv.name} · AI ${c.aiScore || 0} 分真解验证 · 贪心 ${c.greedyScore || 0} 分`;
+    };
     const html = `
       <h2>⚙️ 自定义 AI 极限模式</h2>
       <p class="modal-sub">自己设定苛刻条件，看 AI 反复推演能打到什么极限</p>
       <div class="limit-options">
         <div class="limit-opt-group">
           <h4>🎮 关卡条件</h4>
+          <label class="opt-row">地图来源 <select id="lcMapMode"><option value="fixed" ${!o.randomMap ? 'selected' : ''}>固定标定棋盘（可调步数/目标）</option><option value="random" ${o.randomMap ? 'selected' : ''}>🎲 随机极难锻造（已验证真解）</option></select></label>
+          <label class="opt-row" id="lcForgedRow" style="${o.randomMap ? '' : 'display:none'}">当前棋局 <b id="lcForgedName" style="font-size:10px">${esc(forgedLabel())}</b> <button class="btn btn-ghost" id="lcForgedNext" type="button" style="padding:2px 7px;font-size:10px">🎲 换一张</button></label>
           <label class="opt-row">可用步数 <input type="range" id="lcMoves" min="3" max="10" step="1" value="${o.moves}"><b id="lcMovesVal">${o.moves} 步</b></label>
           <label class="opt-row">道具配额 <select id="lcItems"><option value="0" ${o.itemQuota === 0 ? 'selected' : ''}>0（零道具 · 纯推演）</option><option value="1" ${o.itemQuota === 1 ? 'selected' : ''}>1（仅 1 件）</option><option value="2" ${o.itemQuota === 2 ? 'selected' : ''}>2（极少）</option></select></label>
           <label class="opt-row">目标强度 <select id="lcScale"><option value="0.75" ${o.goalScale === 0.75 ? 'selected' : ''}>×0.75 宽松</option><option value="0.9" ${o.goalScale === 0.9 ? 'selected' : ''}>×0.9 标准</option><option value="1" ${o.goalScale === 1 ? 'selected' : ''}>×1.0 极限</option><option value="1.15" ${o.goalScale === 1.15 ? 'selected' : ''}>×1.15 超极限</option><option value="1.3" ${o.goalScale === 1.3 ? 'selected' : ''}>×1.3 未知领域</option></select></label>
@@ -798,7 +847,19 @@ export class UI {
       showComputation: modal.querySelector('#lcCompute').checked,
       showCandidates: modal.querySelector('#lcCands').checked,
       stepMode: modal.querySelector('#lcStep').checked,
+      randomMap: modal.querySelector('#lcMapMode').value === 'random',
+      mapIndex: forgedIndex,
     });
+    const syncMapMode = () => {
+      const isRandom = modal.querySelector('#lcMapMode').value === 'random';
+      modal.querySelector('#lcForgedRow').style.display = isRandom ? '' : 'none';
+      modal.querySelector('#lcForgedName').textContent = forgedLabel();
+    };
+    modal.querySelector('#lcMapMode').onchange = syncMapMode;
+    modal.querySelector('#lcForgedNext').onclick = () => {
+      forgedIndex = (forgedIndex + 1) % Math.max(1, FORGED_LEVELS.length);
+      syncMapMode();
+    };
     modal.querySelector('#lcMoves').oninput = e => { modal.querySelector('#lcMovesVal').textContent = `${e.target.value} 步`; };
     modal.querySelector('#lcThink').oninput = e => { modal.querySelector('#lcThinkVal').textContent = `${e.target.value}ms`; };
     modal.querySelector('#lcSave').onclick = () => { this.cb.onSaveLimitOptions(read(), false); this.closeModal(); this.toast('自定义设置已保存'); };
