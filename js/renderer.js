@@ -19,51 +19,113 @@ function easeOutBack(t) {
   const c1 = 1.70158, c3 = c1 + 1;
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
-// 重力下落：前段加速、落点轻微过冲后回弹到 1.00
-function easeFall(t) {
-  if (t <= 0.78) return 0.97 * Math.pow(t / 0.78, 1.75);
-  const w = (t - 0.78) / 0.22;
-  return 0.97 + 0.03 * w + Math.sin(w * Math.PI) * 0.05;
+// 重力下落：前段自由落体加速，撞地后以固定像素过冲回弹到目标格
+// ov 是「过冲像素 / 总位移」，保证无论下落 1 格还是 8 格，过冲量都恒定，杜绝穿模
+function fallProgress(u, ov = 0) {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  const impact = 0.8;
+  if (u <= impact) return Math.pow(u / impact, 1.85) * (1 + ov);
+  const w = (u - impact) / (1 - impact);
+  return 1 + ov * (1 - w) * (1 - w);
 }
+function easeFall(t) { return fallProgress(t, 0.05); }
 function clamp01(x) { return Math.max(0, Math.min(1, x)); }
 function gemColor(gem) {
   if (!gem || gem.type >= RAINBOW_TYPE) return '#ffd60a';
   return GEM_TYPES[gem.type]?.color || '#ffd60a';
 }
+function cloneSnapshot(snap) {
+  return snap ? snap.map(row => row.map(c => ({ ...c, gem: c.gem ? { ...c.gem } : null }))) : null;
+}
 
-// 纯函数：把重力阶段展开成逐颗糖果的独立时间轴与落定停驻时长
-export function buildFallPlan(phase, { rows, pad, cell, mult = 1, center }) {
-  const maxDist = Math.max(1,
-    ...(phase.moves || []).map(m => m.toR - m.fromR),
-    ...(phase.spawns || []).map(s => s.r + 1.4));
-  const settleDur = 0.08 * mult;
-  const moveDur = (0.27 + Math.min(0.12, maxDist * 0.018)) * mult;
-  const items = [];
+// 从「下落前」视图与重力事件重建「重力后、传送门前」的棋盘，避免按终局快照 id 反查造成错位
+function buildAfterGravity(before, phase) {
+  if (!before) return null;
+  const snap = cloneSnapshot(before);
   for (const m of phase.moves || []) {
-    const from = center(m.fromR, m.fromC), to = center(m.toR, m.toC);
-    const delay = Math.min(0.055, (rows - 1 - m.fromR) * 0.004);
-    items.push({
-      id: m.gem.id, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y,
-      delay, span: Math.max(0.12, moveDur - delay), color: gemColor(m.gem),
+    snap[m.toR][m.toC].gem = { ...m.gem };
+    snap[m.fromR][m.fromC].gem = null;
+  }
+  for (const s of phase.spawns || []) snap[s.r][s.c].gem = { ...s.gem };
+  return snap;
+}
+
+// 纯函数：把重力阶段展开成逐颗糖果的独立时间轴、传送门弧线与落定停驻时长
+export function buildFallPlan(phase, { rows, pad, cell, mult = 1, center, before = null }) {
+  const overshootPx = cell * 0.055;
+  const spanFor = (distPx) => {
+    const d = Math.max(0.6, distPx / cell);
+    return (0.14 + 0.27 * Math.sqrt(d / 8)) * mult;
+  };
+  const items = [];
+  // 同列按目标行从下到上错峰启动：下方先腾出空位，上方糖果随后跟上
+  const groups = new Map();
+  for (const m of phase.moves || []) {
+    const arr = groups.get(m.fromC) || [];
+    arr.push(m); groups.set(m.fromC, arr);
+  }
+  for (const arr of groups.values()) {
+    arr.sort((a, b) => b.toR - a.toR);
+    arr.forEach((m, idx) => {
+      const from = center(m.fromR, m.fromC), to = center(m.toR, m.toC);
+      const dist = Math.max(1, to.y - from.y);
+      const delay = Math.min(0.05 * mult, idx * 0.014 * mult);
+      items.push({
+        id: m.gem.id, gem: m.gem,
+        fromX: from.x, fromY: from.y, toX: to.x, toY: to.y,
+        delay, span: spanFor(dist),
+        overshootRatio: Math.min(0.14, overshootPx / dist),
+        color: gemColor(m.gem), isSpawn: false,
+      });
     });
   }
-  // 同列补位糖在棋盘上方纵向排队，避免新糖互相重叠或闪现
+  // 同列补位糖在棋盘上方纵向排队，目标越靠下越先启动、越先落定
   const colCount = new Map();
-  for (const sp of [...(phase.spawns || [])].sort((a, b) => b.r - a.r)) {
+  for (const sp of [...(phase.spawns || [])].sort((a, b) => b.r - a.r || a.c - b.c)) {
     const j = colCount.get(sp.c) || 0;
     colCount.set(sp.c, j + 1);
     const to = center(sp.r, sp.c);
-    const startY = pad - cell * (0.72 + j * 0.92);
-    const delay = Math.min(0.05, j * 0.014);
+    const startY = pad - cell * (0.62 + j * 0.98);
+    const dist = Math.max(1, to.y - startY);
+    const delay = Math.min(0.08 * mult, (0.02 + j * 0.018) * mult);
     items.push({
-      id: sp.gem.id, fromX: to.x, fromY: startY, toX: to.x, toY: to.y,
-      delay, span: Math.max(0.12, moveDur - delay), color: gemColor(sp.gem), isSpawn: true,
+      id: sp.gem.id, gem: sp.gem,
+      fromX: to.x, fromY: startY, toX: to.x, toY: to.y,
+      delay, span: spanFor(dist),
+      overshootRatio: Math.min(0.1, overshootPx / dist),
+      color: gemColor(sp.gem), isSpawn: true,
     });
   }
-  return { dur: moveDur + settleDur, moveDur, settleDur, items };
+  const moveDur = Math.max(0.18 * mult, ...items.map(it => it.delay + it.span));
+  const settleDur = 0.09 * mult;
+  const afterGravity = buildAfterGravity(before, phase);
+  const finalView = cloneSnapshot(afterGravity);
+  const teleportItems = [];
+  const teleportIds = new Set();
+  const impactOf = (id) => {
+    const it = items.find(x => x.id === id);
+    return it ? it.delay + it.span * 0.8 : 0;
+  };
+  for (const t of phase.teleports || []) {
+    if (!afterGravity || !finalView) continue;
+    const ga = afterGravity[t.fromR]?.[t.fromC]?.gem;
+    const gb = afterGravity[t.toR]?.[t.toC]?.gem;
+    if (!ga || !gb) continue;
+    finalView[t.fromR][t.fromC].gem = gb;
+    finalView[t.toR][t.toC].gem = ga;
+    const p1 = center(t.fromR, t.fromC), p2 = center(t.toR, t.toC);
+    const start = Math.max(moveDur * 0.82, impactOf(ga.id), impactOf(gb.id));
+    const span = 0.24 * mult;
+    teleportItems.push({ id: ga.id, gem: ga, fromX: p1.x, fromY: p1.y, toX: p2.x, toY: p2.y, start, span, color: gemColor(ga) });
+    teleportItems.push({ id: gb.id, gem: gb, fromX: p2.x, fromY: p2.y, toX: p1.x, toY: p1.y, start, span, color: gemColor(gb) });
+    teleportIds.add(ga.id); teleportIds.add(gb.id);
+  }
+  const dur = Math.max(moveDur, ...teleportItems.map(t => t.start + t.span)) + settleDur;
+  return { dur, moveDur, settleDur, items, teleportItems, teleportIds, afterGravity, finalView, overshootPx };
 }
 
-export { easeFall };
+export { easeFall, fallProgress };
 
 export function roundRect(ctx, x, y, w, h, r) {
   const rr = Math.min(r, w / 2, h / 2);
@@ -157,7 +219,9 @@ export class BoardRenderer {
   }
 
   setBoard(snapshot, theme, level = null) {
-    this.view = snapshot.map(row => row.map(c => ({ ...c, gem: c.gem ? { ...c.gem } : null })));
+    // 切换关卡/模式时若仍有未完成的阶段动画，必须兑现 Promise，避免 playPhases 永久挂起
+    if (this._finish) { const fn = this._finish; this._finish = null; fn(); }
+    this.view = cloneSnapshot(snapshot);
     if (theme) this.theme = theme;
     this.levelConveyors = level?.conveyors || [];
     this.anim = null;
@@ -300,16 +364,22 @@ export class BoardRenderer {
         case 'fall': {
           const plan = buildFallPlan(phase, {
             rows: ROWS, pad: this.pad, cell: this.cell, mult: M,
-            center: (r, c) => this.center(r, c),
+            center: (r, c) => this.center(r, c), before: this.view,
           });
-          for (const t of phase.teleports || []) {
+          // 传送门光弧与弧线交换同步播放，避免特效早于落定出现
+          const arcAt = plan.teleportItems.length ? Math.min(...plan.teleportItems.map(t => t.start)) : 0;
+          const pendingFx = (phase.teleports || []).map(t => {
             const p1 = this.center(t.toR, t.toC), p2 = this.center(t.fromR, t.fromC);
-            fx.arc(p1.x, p1.y, p2.x, p2.y, '#b185ff');
-          }
-          this.view = engine.snapshot();
+            return { at: arcAt, run: () => fx.arc(p1.x, p1.y, p2.x, p2.y, '#b185ff') };
+          });
+          // 静止糖果按重力后位置绘制，运动糖果由独立 sprite 列表直接绘制，彻底避免终局 id 反查错位
+          this.view = plan.afterGravity || engine.snapshot();
           this.anim = {
             kind: 'fall', t: 0, dur: plan.dur,
-            moveDur: plan.moveDur, items: plan.items, landed: new Set(),
+            moveDur: plan.moveDur, settleDur: plan.settleDur,
+            items: plan.items, teleportItems: plan.teleportItems,
+            teleportIds: plan.teleportIds, finalView: plan.finalView || engine.snapshot(),
+            pendingFx, fxCursor: 0, landed: new Set(),
           };
           this._finish = resolve;
           break;
@@ -409,7 +479,9 @@ export class BoardRenderer {
     const a = this.anim;
     if (!a) return;
     const prevT = a.t;
-    a.t += dt;
+    // 正常速度下限制单帧推进，哪怕设备掉帧也不会整段跳过下落；
+    // 自动游玩 / AI 回放 / 结算快进（speed > 1.5）保持原有高速，不人为拖慢
+    a.t += this.speed <= 1.5 ? Math.min(dt, 0.05) : dt;
     if (a.pendingFx) {
       while (a.fxCursor < a.pendingFx.length && a.pendingFx[a.fxCursor].at <= a.t) {
         a.pendingFx[a.fxCursor++].run();
@@ -417,10 +489,18 @@ export class BoardRenderer {
     }
     if (a.kind === 'fall') {
       for (const it of a.items) {
-        const end = it.delay + it.span;
-        if (!a.landed.has(it.id) && prevT < end && a.t >= end) {
+        if (a.teleportIds?.has(it.id)) continue;
+        const impact = it.delay + it.span * 0.8;
+        if (!a.landed.has(it.id) && prevT < impact && a.t >= impact) {
           a.landed.add(it.id);
           this.effects.landing(it.toX, it.toY, it.color, this.cell);
+        }
+      }
+      for (const tp of a.teleportItems || []) {
+        const end = tp.start + tp.span;
+        if (!a.landed.has(`tp${tp.id}`) && prevT < end && a.t >= end) {
+          a.landed.add(`tp${tp.id}`);
+          this.effects.ring(tp.toX, tp.toY, '#b185ff', this.cell * 1.1, 3);
         }
       }
     }
@@ -430,8 +510,10 @@ export class BoardRenderer {
       }
       if (a.kind === 'fall') {
         for (const it of a.items) {
-          if (!a.landed.has(it.id)) this.effects.landing(it.toX, it.toY, it.color, this.cell);
+          if (a.teleportIds?.has(it.id) || a.landed.has(it.id)) continue;
+          this.effects.landing(it.toX, it.toY, it.color, this.cell);
         }
+        if (a.finalView) this.view = a.finalView;
       }
       if (a.kind === 'shuffle' && a.next) this.view = a.next;
       this.anim = null;
@@ -509,6 +591,7 @@ export class BoardRenderer {
     // 2) 覆盖层定位 + 糖果
     const overrides = new Map();
     const skipIds = new Set();
+    const fallSprites = [];
     if (this.anim) {
       const a = this.anim;
       if (a.kind === 'swap') {
@@ -519,18 +602,32 @@ export class BoardRenderer {
         if (a.gemA) overrides.set(a.gemA.id, { x: a.fromA.x + (a.toA.x - a.fromA.x) * kk, y: a.fromA.y + (a.toA.y - a.fromA.y) * kk - lift, scale: 1 + Math.sin(kk * Math.PI) * 0.1 });
         if (a.gemB) overrides.set(a.gemB.id, { x: a.fromB.x + (a.toB.x - a.fromB.x) * kk, y: a.fromB.y + (a.toB.y - a.fromB.y) * kk + lift, scale: 1 + Math.sin(kk * Math.PI) * 0.1 });
       } else if (a.kind === 'fall') {
-        // 逐颗独立时间轴：重力加速 → 过冲回弹 → 落定挤压；末尾停驻保持完整可见
+        // 独立 sprite 列表：每颗糖按自身距离独立推进，固定像素过冲，不依赖终局快照 id 反查
         for (const it of a.items) {
+          if (a.teleportIds?.has(it.id)) continue;
+          skipIds.add(it.id);
           const u = clamp01((a.t - it.delay) / it.span);
-          const k = easeFall(u);
-          const squash = u > 0.82 ? 1 - Math.sin(((u - 0.82) / 0.18) * Math.PI) * 0.16 : 1;
-          const scale = u < 0.05 ? 0.94 + u * 1.2 : 1;
-          overrides.set(it.id, {
-            x: it.fromX + (it.toX - it.fromX) * k,
-            y: it.fromY + (it.toY - it.fromY) * k,
-            scale, squash,
+          const k = fallProgress(u, it.overshootRatio);
+          const squash = u > 0.8 ? 1 - Math.sin(((u - 0.8) / 0.2) * Math.PI) * 0.15 : 1;
+          fallSprites.push({
+            gem: it.gem, x: it.fromX + (it.toX - it.fromX) * k,
+            y: it.fromY + (it.toY - it.fromY) * k, scale: 1, squash,
           });
         }
+        for (const tp of a.teleportItems || []) {
+          skipIds.add(tp.id);
+          const u = clamp01((a.t - tp.start) / tp.span);
+          const k = easeInOut(u);
+          const mx = (tp.fromX + tp.toX) / 2;
+          const my = Math.min(tp.fromY, tp.toY) - this.cell * 1.05;
+          fallSprites.push({
+            gem: tp.gem,
+            x: (1 - k) * (1 - k) * tp.fromX + 2 * (1 - k) * k * mx + k * k * tp.toX,
+            y: (1 - k) * (1 - k) * tp.fromY + 2 * (1 - k) * k * my + k * k * tp.toY,
+            scale: 1 + Math.sin(u * Math.PI) * 0.16, squash: 1,
+          });
+        }
+        fallSprites.sort((p, q) => p.y - q.y);
       } else if (a.kind === 'conveyor') {
         const k = easeInOut(animK);
         for (const m of a.moves) {
@@ -567,12 +664,12 @@ export class BoardRenderer {
         const cell = this.view[r][c];
         if (cell.stone > 0) this.drawStone(ctx, r, c, cell.stone);
       }
-      // 糖果（裁剪到棋盘内，新补糖从顶部边缘自然滑入，不会溢出压住 HUD）
+      // 静止糖果（裁剪到棋盘内，新补糖从顶部边缘自然滑入，不会溢出压住 HUD）
       ctx.save();
       roundRect(ctx, 0, 0, s, s, 22); ctx.clip();
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const g = this.view[r][c].gem;
-        if (!g || overrides.has(g.id)) continue;
+        if (!g || overrides.has(g.id) || skipIds.has(g.id)) continue;
         const p = this.center(r, c);
         const sel = this.selected && this.selected.r === r && this.selected.c === c;
         this.drawGem(ctx, p.x, p.y, g, sel ? 1.1 : 1, 0);
@@ -584,8 +681,31 @@ export class BoardRenderer {
           ctx.stroke(); ctx.restore();
         }
       }
+      // 动画中的糖果：按 y 从小到大绘制，保证下方落定糖盖在上方糖之上
+      if (fallSprites.length) {
+        for (const sp of fallSprites) {
+          if (sp.squash && sp.squash !== 1) {
+            ctx.save(); ctx.translate(sp.x, sp.y); ctx.scale(1 / sp.squash, sp.squash);
+            this.drawGem(ctx, 0, 0, sp.gem, sp.scale ?? 1, 0); ctx.restore();
+          } else this.drawGem(ctx, sp.x, sp.y, sp.gem, sp.scale ?? 1, 0);
+        }
+      } else {
+        for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+          const g = this.view[r][c].gem;
+          if (!g || !overrides.has(g.id)) continue;
+          const o = overrides.get(g.id);
+          if (o.squash && o.squash !== 1) {
+            ctx.save(); ctx.translate(o.x, o.y); ctx.scale(1 / o.squash, o.squash);
+            this.drawGem(ctx, 0, 0, g, o.scale ?? 1, 0); ctx.restore();
+          } else {
+            this.drawGem(ctx, o.x, o.y, g, o.scale ?? 1, 0);
+          }
+        }
+      }
       ctx.restore();
-      // 覆盖层：传送门、雪、链、冰面光泽、毒液、气泡、礼盒
+      // 覆盖层置于所有糖果之上；下落期间随落定进度淡入，避免链条/冰面悬在半空
+      ctx.save();
+      if (this.anim?.kind === 'fall') ctx.globalAlpha = clamp01((animK - 0.72) / 0.28);
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const cell = this.view[r][c];
         if (cell.portal) this.drawPortal(ctx, r, c, cell.portal);
@@ -595,23 +715,6 @@ export class BoardRenderer {
         if (cell.poison > 0) this.drawPoison(ctx, r, c);
         if (cell.bubble > 0) this.drawBubble(ctx, r, c);
         if (cell.gift > 0) this.drawGift(ctx, r, c, cell.gift);
-      }
-    }
-
-    // 绘制动画中的糖果
-    if (this.view) {
-      ctx.save();
-      roundRect(ctx, 0, 0, s, s, 22); ctx.clip();
-      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-        const g = this.view[r][c].gem;
-        if (!g || !overrides.has(g.id)) continue;
-        const o = overrides.get(g.id);
-        if (o.squash && o.squash !== 1) {
-          ctx.save(); ctx.translate(o.x, o.y); ctx.scale(1 / o.squash, o.squash);
-          this.drawGem(ctx, 0, 0, g, o.scale ?? 1, 0); ctx.restore();
-        } else {
-          this.drawGem(ctx, o.x, o.y, g, o.scale ?? 1, 0);
-        }
       }
       ctx.restore();
     }

@@ -4,7 +4,7 @@ import { BoardEngine } from '../js/board.js';
 import { AutoPlayer, cloneEngine, describeAction, makeRng } from '../js/autoplay.js';
 import { TuringSolver, ExtremeSolver, HyperSolver, assess, summarizeTuringRun, summarizeExtremeRun } from '../js/turing-ai.js';
 import { runHyperSolution } from '../js/level-forge.js';
-import { BoardRenderer, buildFallPlan, easeFall } from '../js/renderer.js';
+import { BoardRenderer, buildFallPlan, easeFall, fallProgress } from '../js/renderer.js';
 
 function checkInvariants(engine, where) {
   for (let r = 0; r < ROWS; r++) {
@@ -567,11 +567,77 @@ test('重力补位动画：逐颗错峰、顶部排队、落定停驻与倍速�
   assert.ok(buildFallPlan(phase, { ...cfg, mult: 0.95 }).dur > buildFallPlan(phase, { ...cfg, mult: 0.6 }).dur);
 
   assert.equal(easeFall(0), 0, '下落从静止起步');
-  assert.ok(Math.abs(easeFall(0.78) - 0.97) < 1e-9, '落点前接近目标位置');
   assert.ok(Math.abs(easeFall(1) - 1) < 1e-9, '过冲后精确归位');
-  for (let t = 0.05; t <= 0.78; t += 0.05) {
+  for (let t = 0.05; t <= 0.8; t += 0.05) {
     assert.ok(easeFall(t) > easeFall(t - 0.05), '重力加速段单调向下');
   }
+});
+
+test('物理下落终版：按距离独立落定、固定像素过冲、传送门弧线 continuity', () => {
+  const cell = 54, pad = 8;
+  const center = (r, c) => ({ x: pad + (c + 0.5) * cell, y: pad + (r + 0.5) * cell });
+  const phase = {
+    type: 'fall',
+    moves: [
+      { fromR: 6, fromC: 1, toR: 7, toC: 1, gem: { id: 1, type: 0 } },
+      { fromR: 0, fromC: 4, toR: 7, toC: 4, gem: { id: 2, type: 1 } },
+      { fromR: 3, fromC: 6, toR: 5, toC: 6, gem: { id: 3, type: 2 } },
+    ],
+    spawns: [
+      { r: 0, c: 4, gem: { id: 4, type: 3 } },
+      { r: 1, c: 4, gem: { id: 5, type: 4 } },
+    ],
+  };
+  const cfg = { rows: 8, pad, cell, mult: 1.15, center };
+  const plan = buildFallPlan(phase, cfg);
+  const byId = new Map(plan.items.map(it => [it.id, it]));
+  const end = it => it.delay + it.span;
+  assert.ok(end(byId.get(1)) < end(byId.get(3)), '下落 1 格比下落 2 格先落定');
+  assert.ok(end(byId.get(3)) < end(byId.get(2)), '下落 2 格比下落 7 格先落定');
+  assert.ok(end(byId.get(5)) < end(byId.get(4)), '同列补位糖目标越靠下越先落定');
+  // 固定像素过冲：不同下落距离的最大超越像素一致，不会随距离放大穿模
+  for (const it of plan.items) {
+    const dist = it.toY - it.fromY;
+    const overshootPx = (fallProgress(0.8, it.overshootRatio) - 1) * dist;
+    assert.ok(Math.abs(overshootPx - plan.overshootPx) < 1e-6, `糖 ${it.id} 过冲量恒定，不随距离穿模`);
+    assert.ok(Math.abs(fallProgress(0, it.overshootRatio)) < 1e-9, '从静止起步');
+    assert.ok(Math.abs(fallProgress(1, it.overshootRatio) - 1) < 1e-9, '精确归位');
+  }
+  // 正常游玩即便掉帧也不会一帧跳过整段下落；快进模式保持流畅
+  const fake = {
+    anim: { kind: 'fall', t: 0, dur: plan.dur, items: plan.items, landed: new Set() },
+    effects: { landing: () => {} }, _finish: null, view: null, speed: 1,
+  };
+  BoardRenderer.prototype.advanceAnim.call(fake, 0.8);
+  assert.ok(fake.anim && fake.anim.t <= 0.05 + 1e-9, '正常速度单帧推进受限，下落至少可见数帧');
+  fake.speed = 8;
+  for (let i = 0; i < 12 && fake.anim; i++) BoardRenderer.prototype.advanceAnim.call(fake, 0.8);
+  assert.equal(fake.anim, null, '快进模式不拖慢');
+});
+
+test('传送门重力阶段：终局快照与动画 sprite 完全自洽', () => {
+  const cell = 54, pad = 8;
+  const center = (r, c) => ({ x: pad + (c + 0.5) * cell, y: pad + (r + 0.5) * cell });
+  const before = Array.from({ length: 8 }, () => Array.from({ length: 8 }, () => ({ gem: null, ice: 0, stone: 0 })));
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) before[r][c].gem = { id: 100 + r * 8 + c, type: (r + c) % 6 };
+  before[7][2].gem = null; before[6][2].gem = null;
+  const phase = {
+    type: 'fall',
+    moves: [],
+    spawns: [
+      { r: 7, c: 2, gem: { id: 901, type: 0 } },
+      { r: 6, c: 2, gem: { id: 902, type: 1 } },
+    ],
+    teleports: [{ fromR: 7, fromC: 2, toR: 3, toC: 5 }],
+  };
+  before[3][5].gem = { id: 903, type: 2 };
+  const plan = buildFallPlan(phase, { rows: 8, pad, cell, mult: 1, center, before });
+  assert.equal(plan.afterGravity[7][2].gem.id, 901);
+  assert.equal(plan.finalView[3][5].gem.id, 901, '传送门入口糖落位后交换到出口');
+  assert.equal(plan.finalView[7][2].gem.id, 903, '出口糖交换到入口');
+  assert.equal(plan.teleportItems.length, 2, '两颗交换糖都有独立弧线动画');
+  assert.ok(plan.teleportItems.every(t => t.start >= plan.moveDur * 0.82 - 1e-9), '传送发生在重力落定之后');
+  assert.equal(plan.items.filter(it => !plan.teleportIds.has(it.id)).length, 1, '参与传送的糖不重复绘制');
 });
 
 test('动画时间轴推进：落定粒子与分批特效严格在阶段结束前触发', () => {
@@ -592,7 +658,7 @@ test('动画时间轴推进：落定粒子与分批特效严格在阶段结束�
   BoardRenderer.prototype.advanceAnim.call(fake, 0.06);
   assert.ok(landings.includes('fx'), '错峰特效按时间轴触发');
   assert.equal(finished, 0, '落定停驻期间阶段尚未结束');
-  BoardRenderer.prototype.advanceAnim.call(fake, plan.dur - 0.06);
+  for (let i = 0; i < 12 && fake.anim; i++) BoardRenderer.prototype.advanceAnim.call(fake, 0.2);
   assert.equal(landings.filter(x => x.startsWith('land:')).length, 2, '每颗糖落定恰好产生一次反馈');
   assert.equal(finished, 1, '停驻结束后阶段仅 resolve 一次');
   BoardRenderer.prototype.advanceAnim.call(fake, 1);
