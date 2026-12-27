@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 主控制器
 // ============================================================
-import { LEVELS, ITEMS, SPECIAL, ENDLESS, TIMED, TURING, LIMIT, makeEndlessLevel, makeTimedLevel, makeDailyLevel, makeTuringLevel, makeLimitLevel, todayKey } from './config.js';
+import { LEVELS, ITEMS, SPECIAL, ENDLESS, TIMED, TURING, LIMIT, ANIM_PROFILES, makeEndlessLevel, makeTimedLevel, makeDailyLevel, makeTuringLevel, makeLimitLevel, todayKey } from './config.js';
 import { BoardEngine } from './board.js';
 import { AudioEngine } from './audio.js';
 import { Effects } from './effects.js';
@@ -104,6 +104,7 @@ class GameApp {
     this.buildDecor();
     this.bindEvents();
     this.syncAudioSettings();
+    this.syncAnimProfile();
     this.ui.updateSoundButtons();
     this.ui.renderProfiles();
     this.ui.showScreen('profiles');
@@ -226,9 +227,18 @@ class GameApp {
     this.audio.setMusic(p ? p.settings.music : true);
   }
 
+  syncAnimProfile() {
+    const name = this.store.activeProfile?.settings?.animProfile || 'silky';
+    this.renderer.setAnimProfile(name);
+  }
+
   toggleSetting(key, val) {
     this.store.setSetting(key, val);
     this.syncAudioSettings();
+    if (key === 'animProfile') {
+      this.syncAnimProfile();
+      this.ui.toast(`🎞️ 动画节奏已切换为「${ANIM_PROFILES[val]?.name || '丝滑'}」`, 'gold');
+    }
     this.ui.updateSoundButtons();
   }
 
@@ -249,6 +259,7 @@ class GameApp {
     this.store.setActive(id);
     this.loadLimitOptions();
     this.syncAudioSettings();
+    this.syncAnimProfile();
     this.ui.updateSoundButtons();
     this.ui.renderMap();
     this.ui.showScreen('map');
@@ -259,6 +270,7 @@ class GameApp {
     const p = this.store.createProfile(name, avatar);
     this.loadLimitOptions();
     this.syncAudioSettings();
+    this.syncAnimProfile();
     this.ui.updateSoundButtons();
     this.ui.renderMap();
     this.ui.showScreen('map');

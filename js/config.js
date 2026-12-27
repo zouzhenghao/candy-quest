@@ -61,7 +61,16 @@ export const ACHIEVEMENTS = [
   { id: 'ai_breaker', name: '极限破局者', icon: '🤖', desc: '在 AI 极限突破中由深度 AI 完成一次破局' },
   { id: 'forged_master', name: '随机极难征服者', icon: '🔥', desc: '由 AI 攻破任意一张随机锻造的极难棋盘' },
   { id: 'deep_auto', name: '深潜自动驾驶', icon: '🧠', desc: '使用深潜自动游玩通关任意关卡' },
+  { id: 'combo8', name: '连锁狂欢', icon: '🌈', desc: '单关触发 8 连击' },
+  { id: 'score50k', name: '甜蜜大亨', icon: '💰', desc: '单局得分达到 50000 分' },
+  { id: 'forge3', name: '极难三连破', icon: '🔥', desc: '由 AI 攻破 3 张随机极难棋盘' },
 ];
+
+export const ANIM_PROFILES = {
+  silky: { id: 'silky', name: '丝滑', icon: '🍯', desc: '下落与消除节奏更舒缓，看清每颗糖落定' },
+  normal: { id: 'normal', name: '标准', icon: '🍬', desc: '经典节奏，流畅紧凑' },
+  fast: { id: 'fast', name: '极速', icon: '⚡', desc: '快速连锁，适合刷分与自动游玩' },
+};
 
 export const AVATARS = ['🐻', '🐰', '🦊', '🐱', '🐼', '🦄', '🐸', '🐧'];
 

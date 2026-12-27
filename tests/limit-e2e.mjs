@@ -126,7 +126,7 @@ await waitFor(async () => await evaluate(`window.__candyApp.turing.stepResolve !
 await evaluate(`(() => { const a = window.__candyApp; a.turing.options.stepMode = false; a.ui.updateReplayBar(a.replayBarState()); a.setReplaySpeed(1); if (a.turing.stepResolve) { a.turing.stepResolve(); a.turing.stepResolve = null; } })()`);
 
 console.log('5) 等待 AI 极限通关与复盘');
-await waitFor(async () => await evaluate(`document.getElementById('rvMap') !== null`), 60000, '极限破局复盘');
+await waitFor(async () => await evaluate(`document.getElementById('rvMap') !== null`), 180000, '极限破局复盘');
 const review = await evaluate(`document.getElementById('modalRoot').textContent`);
 assert.ok(review.includes('AI 极限破局完成'));
 assert.ok(review.includes('AI 到底算了多少次'), '应展示迭代与回退统计');

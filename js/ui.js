@@ -1,7 +1,7 @@
 // ============================================================
 // 糖果奇缘 · 界面渲染与弹层管理
 // ============================================================
-import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, LIMIT, FORGED_LEVELS, makeForgedLevel, goalText } from './config.js';
+import { LEVELS, ITEMS, ACHIEVEMENTS, GEM_TYPES, GOAL_META, TURING, LIMIT, FORGED_LEVELS, ANIM_PROFILES, makeForgedLevel, goalText } from './config.js';
 
 const THEME_ACCENTS = {
   meadow: '#ff7aa2', ice: '#4cc9f0', garden: '#52d681',
@@ -432,6 +432,12 @@ export class UI {
       <div class="toggle-row"><span>🔊 音效</span><div class="switch ${s.sfx ? 'on' : ''}" data-set="sfx"></div></div>
       <div class="toggle-row"><span>🎵 背景音乐</span><div class="switch ${s.music ? 'on' : ''}" data-set="music"></div></div>
       <div class="toggle-row"><span>📳 震动反馈</span><div class="switch ${s.vibration ? 'on' : ''}" data-set="vibration"></div></div>
+      <div class="anim-profile-row">
+        <span>🎞️ 动画节奏</span>
+        <div class="anim-profile-opts">
+          ${Object.values(ANIM_PROFILES).map(a => `<button class="opt-pill ${(s.animProfile || 'silky') === a.id ? 'sel' : ''}" data-anim="${a.id}" title="${esc(a.desc)}">${a.icon} ${a.name}</button>`).join('')}
+        </div>
+      </div>
       ${this.store.assistUnlocked ? '<button class="btn btn-sm" id="pauseAssist" style="margin-top:12px;width:100%;background:#fff0c4;color:#8c5300;border:1px solid #ffc95c">🛠 辅助模式</button>' : ''}
       <p class="assist-note" style="text-align:center;margin-top:10px">键盘快捷键：H 提示 · E 释放风暴 · R 重来 · Esc 暂停${this.store.assistUnlocked ? ' · Shift+A 自动游玩 · 空格暂停/继续' : ''}</p>
       <div class="modal-actions">
@@ -443,6 +449,12 @@ export class UI {
       const val = !this.store.activeProfile.settings[key];
       this.cb.onToggleSetting(key, val);
       sw.classList.toggle('on', val);
+    });
+    modal.querySelectorAll('[data-anim]').forEach(btn => btn.onclick = () => {
+      const val = btn.dataset.anim;
+      this.cb.onToggleSetting('animProfile', val);
+      modal.querySelectorAll('[data-anim]').forEach(x => x.classList.remove('sel'));
+      btn.classList.add('sel');
     });
     modal.querySelector('#pauseResume').onclick = () => { this.closeModal(); this.cb.onResume(); };
     modal.querySelector('#pauseRestart').onclick = () => { this.closeModal(); this.cb.onRetry(); };
@@ -646,6 +658,8 @@ export class UI {
       ['🍬', '剩余步数爆破', '通关后剩余步数自动变为特效糖依次引爆，冲刺三星'],
       ['🔥', '随机极难锻造', '按种子随机生成 5~6 步零道具棋盘，经提示/贪心/浅前瞻 0 通关与深潜 AI 真解双重标定'],
       ['🧠', '深潜求解算法', '迭代加深 + 局面去重 + 终局胜路验证：先算到终点再落子，普通辅助自动游玩亦已接入'],
+      ['⬇️', '重力补位与落定弹跳', '消除后糖果按距离错峰加速下落、过冲回弹并轻轻停稳，全部落定才触发下一轮连锁'],
+      ['🎚️', '动画节奏设置', '暂停菜单可选丝滑 / 标准 / 极速三档，按玩家档案独立保存'],
     ];
     this.openModal(`
       <h2>📖 玩法图鉴</h2>

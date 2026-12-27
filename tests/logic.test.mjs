@@ -4,6 +4,7 @@ import { BoardEngine } from '../js/board.js';
 import { AutoPlayer, cloneEngine, describeAction, makeRng } from '../js/autoplay.js';
 import { TuringSolver, ExtremeSolver, HyperSolver, assess, summarizeTuringRun, summarizeExtremeRun } from '../js/turing-ai.js';
 import { runHyperSolution } from '../js/level-forge.js';
+import { BoardRenderer, buildFallPlan, easeFall } from '../js/renderer.js';
 
 function checkInvariants(engine, where) {
   for (let r = 0; r < ROWS; r++) {
@@ -535,5 +536,67 @@ test('随机极难地图 AI 正确率：全库 100% 通关', () => {
   passed++;
   console.log('  ✓ 普通辅助自动游玩已接入深潜求解算法');
 }
+
+test('重力补位动画：逐颗错峰、顶部排队、落定停驻与倍速节奏', () => {
+  const center = (r, c) => ({ x: 8 + (c + 0.5) * 54, y: 8 + (r + 0.5) * 54 });
+  const phase = {
+    type: 'fall',
+    moves: [
+      { fromR: 3, fromC: 2, toR: 6, toC: 2, gem: { id: 101, type: 0 } },
+      { fromR: 1, fromC: 5, toR: 4, toC: 5, gem: { id: 102, type: 3, special: 'lineH' } },
+    ],
+    spawns: [
+      { r: 0, c: 2, gem: { id: 201, type: 1 } },
+      { r: 1, c: 2, gem: { id: 202, type: 2 } },
+      { r: 2, c: 2, gem: { id: 203, type: 4 } },
+    ],
+  };
+  const cfg = { rows: 8, pad: 8, cell: 54, mult: 1.15, center };
+  const plan = buildFallPlan(phase, cfg);
+  assert.equal(plan.items.length, 5, '移动糖与新补糖都进入独立时间轴');
+  assert.ok(plan.settleDur > 0.05, '存在明确的落定停驻时间');
+  assert.ok(plan.dur > plan.moveDur, '总时长包含落定缓冲，保证完整出现后才进入下一轮消除');
+  for (const it of plan.items) {
+    assert.ok(it.delay + it.span <= plan.moveDur + 1e-9, `糖 ${it.id} 在移动段内落位`);
+  }
+  const spawns = plan.items.filter(it => it.isSpawn);
+  assert.ok(spawns.every(s => s.fromY < cfg.pad), '所有新补糖从棋盘上方进入');
+  assert.ok(spawns[0].fromY > spawns[1].fromY && spawns[1].fromY > spawns[2].fromY, '同列补位糖按落位先后纵向排队');
+  assert.ok(spawns[0].fromY - spawns[1].fromY >= cfg.cell * 0.9, '排队间距足够，互不重叠');
+  assert.ok(buildFallPlan(phase, { ...cfg, mult: 1.15 }).dur > buildFallPlan(phase, { ...cfg, mult: 0.95 }).dur);
+  assert.ok(buildFallPlan(phase, { ...cfg, mult: 0.95 }).dur > buildFallPlan(phase, { ...cfg, mult: 0.6 }).dur);
+
+  assert.equal(easeFall(0), 0, '下落从静止起步');
+  assert.ok(Math.abs(easeFall(0.78) - 0.97) < 1e-9, '落点前接近目标位置');
+  assert.ok(Math.abs(easeFall(1) - 1) < 1e-9, '过冲后精确归位');
+  for (let t = 0.05; t <= 0.78; t += 0.05) {
+    assert.ok(easeFall(t) > easeFall(t - 0.05), '重力加速段单调向下');
+  }
+});
+
+test('动画时间轴推进：落定粒子与分批特效严格在阶段结束前触发', () => {
+  const plan = buildFallPlan({
+    type: 'fall',
+    moves: [{ fromR: 2, fromC: 1, toR: 5, toC: 1, gem: { id: 1, type: 2 } }],
+    spawns: [{ r: 0, c: 1, gem: { id: 2, type: 5 } }],
+  }, { rows: 8, pad: 8, cell: 54, mult: 1, center: (r, c) => ({ x: c * 54, y: r * 54 }) });
+  let finished = 0;
+  const landings = [];
+  const fake = {
+    anim: { kind: 'fall', t: 0, dur: plan.dur, items: plan.items, landed: new Set(),
+      pendingFx: [{ at: 0.05, run: () => landings.push('fx') }], fxCursor: 0 },
+    effects: { landing: (x, y) => landings.push(`land:${x},${y}`) },
+    _finish: () => finished++,
+    view: null,
+  };
+  BoardRenderer.prototype.advanceAnim.call(fake, 0.06);
+  assert.ok(landings.includes('fx'), '错峰特效按时间轴触发');
+  assert.equal(finished, 0, '落定停驻期间阶段尚未结束');
+  BoardRenderer.prototype.advanceAnim.call(fake, plan.dur - 0.06);
+  assert.equal(landings.filter(x => x.startsWith('land:')).length, 2, '每颗糖落定恰好产生一次反馈');
+  assert.equal(finished, 1, '停驻结束后阶段仅 resolve 一次');
+  BoardRenderer.prototype.advanceAnim.call(fake, 1);
+  assert.equal(finished, 1, '阶段结束后不会重复 resolve');
+});
 
 console.log(`\n全部通过：${passed} 组测试`);

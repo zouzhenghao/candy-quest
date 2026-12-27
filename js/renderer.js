@@ -14,13 +14,56 @@ const THEMES = {
   swamp: { bg1: '#f6eaff', bg2: '#e6f7f1', tile1: '#fdf9ff', tile2: '#f0e9fb', edge: '#d9c4ee' },
 };
 
-function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
 function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
 function easeOutBack(t) {
   const c1 = 1.70158, c3 = c1 + 1;
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
+// 重力下落：前段加速、落点轻微过冲后回弹到 1.00
+function easeFall(t) {
+  if (t <= 0.78) return 0.97 * Math.pow(t / 0.78, 1.75);
+  const w = (t - 0.78) / 0.22;
+  return 0.97 + 0.03 * w + Math.sin(w * Math.PI) * 0.05;
+}
 function clamp01(x) { return Math.max(0, Math.min(1, x)); }
+function gemColor(gem) {
+  if (!gem || gem.type >= RAINBOW_TYPE) return '#ffd60a';
+  return GEM_TYPES[gem.type]?.color || '#ffd60a';
+}
+
+// 纯函数：把重力阶段展开成逐颗糖果的独立时间轴与落定停驻时长
+export function buildFallPlan(phase, { rows, pad, cell, mult = 1, center }) {
+  const maxDist = Math.max(1,
+    ...(phase.moves || []).map(m => m.toR - m.fromR),
+    ...(phase.spawns || []).map(s => s.r + 1.4));
+  const settleDur = 0.08 * mult;
+  const moveDur = (0.27 + Math.min(0.12, maxDist * 0.018)) * mult;
+  const items = [];
+  for (const m of phase.moves || []) {
+    const from = center(m.fromR, m.fromC), to = center(m.toR, m.toC);
+    const delay = Math.min(0.055, (rows - 1 - m.fromR) * 0.004);
+    items.push({
+      id: m.gem.id, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y,
+      delay, span: Math.max(0.12, moveDur - delay), color: gemColor(m.gem),
+    });
+  }
+  // 同列补位糖在棋盘上方纵向排队，避免新糖互相重叠或闪现
+  const colCount = new Map();
+  for (const sp of [...(phase.spawns || [])].sort((a, b) => b.r - a.r)) {
+    const j = colCount.get(sp.c) || 0;
+    colCount.set(sp.c, j + 1);
+    const to = center(sp.r, sp.c);
+    const startY = pad - cell * (0.72 + j * 0.92);
+    const delay = Math.min(0.05, j * 0.014);
+    items.push({
+      id: sp.gem.id, fromX: to.x, fromY: startY, toX: to.x, toY: to.y,
+      delay, span: Math.max(0.12, moveDur - delay), color: gemColor(sp.gem), isSpawn: true,
+    });
+  }
+  return { dur: moveDur + settleDur, moveDur, settleDur, items };
+}
+
+export { easeFall };
 
 export function roundRect(ctx, x, y, w, h, r) {
   const rr = Math.min(r, w / 2, h / 2);
@@ -49,6 +92,8 @@ export class BoardRenderer {
     this.hintKind = 'hint';
     this.trajectory = null;
     this.speed = 1;
+    this.animProfile = 'silky';
+    this.animMult = 1.25;
     this.elapsed = 0;
     this.dpr = 1;
     this._lastTime = 0;
@@ -86,7 +131,7 @@ export class BoardRenderer {
     if (this._running) return;
     this._running = true;
     const loop = (ts) => {
-      const dt = this._lastTime ? Math.min(0.05, (ts - this._lastTime) / 1000) : 0.016;
+      const dt = this._lastTime ? Math.min(0.1, (ts - this._lastTime) / 1000) : 0.016;
       this._lastTime = ts;
       this._lastDt = dt;
       this.elapsed += dt;
@@ -122,11 +167,18 @@ export class BoardRenderer {
   setHint(pair, kind = 'hint') { this.hint = pair; this.hintKind = kind; }
   setTrajectory(data) { this.trajectory = data || null; }
   setSpeed(mult = 1) { this.speed = Math.max(0.05, Math.min(12, mult)); }
+  setAnimProfile(name) {
+    const mult = { silky: 1.15, normal: 0.95, fast: 0.6 }[name] ?? 1.15;
+    this.animProfile = { silky: 1.15, normal: 0.95, fast: 0.6 }[name] ? name : 'silky';
+    this.animMult = mult;
+  }
+  getAnimMult() { return this.animMult; }
 
   // 播放一个逻辑阶段，返回 Promise
   animatePhase(phase, engine) {
     return new Promise(resolve => {
       const fx = this.effects;
+      const M = this.animMult;
       switch (phase.type) {
         case 'swap':
         case 'swapBack': {
@@ -135,11 +187,12 @@ export class BoardRenderer {
           const b = valid ? phase.b : phase.a;
           const gemA = this.view[a.r][a.c].gem;
           const gemB = this.view[b.r][b.c].gem;
-          const dur = valid ? 0.17 : 0.28;
+          const dur = (valid ? 0.19 : 0.3) * M;
           this.anim = {
             kind: 'swap', t: 0, dur,
             fromA: this.center(a.r, a.c), toA: this.center(b.r, b.c), gemA,
             fromB: this.center(b.r, b.c), toB: this.center(a.r, a.c), gemB,
+            arc: valid ? this.cell * 0.14 : this.cell * 0.2,
             back: !valid,
           };
           if (valid) {
@@ -152,60 +205,85 @@ export class BoardRenderer {
           break;
         }
         case 'clear': {
-          // 特效先演出
-          for (const f of phase.fx || []) this.playSpecialFx(f);
-          for (const p of phase.pops) {
+          // 错峰演出：光束 → 果汁波浪 → 障碍碎裂 → 飘字 → 特效糖汇聚
+          const pendingFx = [];
+          (phase.fx || []).forEach((f, i) => pendingFx.push({ at: 0.01 + i * 0.012, run: () => this.playSpecialFx(f) }));
+          phase.pops.forEach((p, i) => {
             const { x, y } = this.center(p.r, p.c);
             const def = p.gem.type >= RAINBOW_TYPE ? null : GEM_TYPES[p.gem.type];
             const color = def ? def.color : '#ffd60a';
-            fx.juice(x, y, color, def ? def.light : '#fff');
-            if (p.gem.special) fx.ring(x, y, '#fff3a3', this.cell * 0.9, 3);
-          }
-          for (const d of phase.damage) {
+            pendingFx.push({
+              at: Math.min(0.15, i * 0.008),
+              run: () => {
+                fx.juice(x, y, color, def ? def.light : '#fff');
+                if (p.gem.special) fx.ring(x, y, '#fff3a3', this.cell * 0.9, 3);
+              },
+            });
+          });
+          phase.damage.forEach((d, i) => {
             const { x, y } = this.center(d.r, d.c);
-            if (d.destroyed) {
-              if (d.kind === 'ice') fx.iceShards(x, y);
-              else if (d.kind === 'snow') fx.snowPuff(x, y);
-              else if (d.kind === 'stone') fx.stoneDebris(x, y);
-              else if (d.kind === 'chain') fx.chainSpark(x, y);
-              else if (d.kind === 'poison') fx.poisonPop(x, y);
-              else if (d.kind === 'bubble') fx.bubblePop(x, y);
-              else if (d.kind === 'gift') fx.giftOpen(x, y);
-            } else fx.burst(x, y, '#ffffff', 4, { size: 3, speed: 90 });
-          }
+            pendingFx.push({
+              at: 0.04 + Math.min(0.08, i * 0.005),
+              run: () => {
+                if (d.destroyed) {
+                  if (d.kind === 'ice') fx.iceShards(x, y);
+                  else if (d.kind === 'snow') fx.snowPuff(x, y);
+                  else if (d.kind === 'stone') fx.stoneDebris(x, y);
+                  else if (d.kind === 'chain') fx.chainSpark(x, y);
+                  else if (d.kind === 'poison') fx.poisonPop(x, y);
+                  else if (d.kind === 'bubble') fx.bubblePop(x, y);
+                  else if (d.kind === 'gift') fx.giftOpen(x, y);
+                } else fx.burst(x, y, '#ffffff', 4, { size: 3, speed: 90 });
+              },
+            });
+          });
           if (phase.score > 0) {
             const first = phase.pops[0] || phase.damage[0] || { r: 3, c: 3 };
             const { x, y } = this.center(first.r, first.c);
-            fx.floatText(x, y - this.cell * 0.25, `+${phase.score}`, '#fff3a3', Math.max(16, this.cell * 0.42), '#b04a00');
+            pendingFx.push({ at: 0.1, run: () => fx.floatText(x, y - this.cell * 0.25, `+${phase.score}`, '#fff3a3', Math.max(16, this.cell * 0.42), '#b04a00') });
           }
           if (phase.combo >= 2) {
-            fx.floatText(this.size / 2, this.size * 0.42, `${phase.combo} 连击!`, '#fff', Math.max(22, this.cell * 0.62), '#e6396f');
-            if (phase.combo >= 3) fx.flash(phase.combo >= 5 ? '#ff9f1c' : '#ffd60a', 0.2 + Math.min(0.2, phase.combo * 0.03), 0.3);
+            pendingFx.push({
+              at: 0.06,
+              run: () => {
+                fx.floatText(this.size / 2, this.size * 0.42, `${phase.combo} 连击!`, '#fff', Math.max(22, this.cell * 0.62), '#e6396f');
+                fx.comboGlow(phase.combo, this.size);
+                if (phase.combo >= 3) fx.flash(phase.combo >= 5 ? '#ff9f1c' : '#ffd60a', 0.2 + Math.min(0.2, phase.combo * 0.03), 0.3);
+              },
+            });
           }
           if (phase.specialCreated) {
             const s = phase.spawns[0];
             if (s) {
               const { x, y } = this.center(s.r, s.c);
-              fx.gather(x, y, s.special === SPECIAL.RAINBOW ? '#ff4d6d' : '#ffd60a', 18);
-              const label = phase.specialCreated === SPECIAL.RAINBOW ? '🌈 彩虹糖!'
-                : phase.specialCreated === SPECIAL.BOMB ? '💥 爆炸糖!' : '⚡ 直线消除!';
-              fx.floatText(x, y - this.cell * 0.55, label, '#fff', Math.max(14, this.cell * 0.34), '#d92563');
-              fx.ring(x, y, '#ffd60a', this.cell * 1.4, 4);
+              pendingFx.push({
+                at: 0.2,
+                run: () => {
+                  fx.gather(x, y, s.special === SPECIAL.RAINBOW ? '#ff4d6d' : '#ffd60a', 18);
+                  const label = phase.specialCreated === SPECIAL.RAINBOW ? '🌈 彩虹糖!'
+                    : phase.specialCreated === SPECIAL.BOMB ? '💥 爆炸糖!' : '⚡ 直线消除!';
+                  fx.floatText(x, y - this.cell * 0.55, label, '#fff', Math.max(14, this.cell * 0.34), '#d92563');
+                  fx.ring(x, y, '#ffd60a', this.cell * 1.4, 4);
+                },
+              });
             }
           }
+          pendingFx.sort((a, b) => a.at - b.at);
           // 同步视图到消除后状态，保留爆裂残影
           this.view = engine.snapshot();
           this.anim = {
-            kind: 'clear', t: 0, dur: 0.3,
+            kind: 'clear', t: 0,
+            dur: (0.32 + Math.min(0.06, phase.pops.length * 0.003)) * M,
             ghosts: phase.pops.map(p => ({ ...p, pos: this.center(p.r, p.c) })),
             spawns: phase.spawns.map(s => s.gem.id),
+            pendingFx, fxCursor: 0,
           };
           this._finish = resolve;
           break;
         }
         case 'conveyor': {
           this.view = engine.snapshot();
-          this.anim = { kind: 'conveyor', t: 0, dur: 0.22, moves: phase.moves.map(m => ({ ...m })) };
+          this.anim = { kind: 'conveyor', t: 0, dur: 0.28 * M, moves: phase.moves.map(m => ({ ...m })) };
           this._finish = resolve;
           break;
         }
@@ -215,20 +293,23 @@ export class BoardRenderer {
             const { x, y } = this.center(p.r, p.c);
             fx.poisonSpread(x, y);
           }
-          this.anim = { kind: 'poisonSpread', t: 0, dur: 0.16, cells: phase.cells || [] };
+          this.anim = { kind: 'poisonSpread', t: 0, dur: 0.18 * M, cells: phase.cells || [] };
           this._finish = resolve;
           break;
         }
         case 'fall': {
-          this.view = engine.snapshot();
+          const plan = buildFallPlan(phase, {
+            rows: ROWS, pad: this.pad, cell: this.cell, mult: M,
+            center: (r, c) => this.center(r, c),
+          });
           for (const t of phase.teleports || []) {
             const p1 = this.center(t.toR, t.toC), p2 = this.center(t.fromR, t.fromC);
             fx.arc(p1.x, p1.y, p2.x, p2.y, '#b185ff');
           }
+          this.view = engine.snapshot();
           this.anim = {
-            kind: 'fall', t: 0, dur: 0.27,
-            moves: phase.moves.map(m => ({ ...m })),
-            spawns: phase.spawns.map(s => ({ ...s })),
+            kind: 'fall', t: 0, dur: plan.dur,
+            moveDur: plan.moveDur, items: plan.items, landed: new Set(),
           };
           this._finish = resolve;
           break;
@@ -239,13 +320,13 @@ export class BoardRenderer {
           fx.ring(x, y, '#ffd60a', this.cell * 1.5, 5);
           fx.burst(x, y, '#ffd60a', 18, { shape: 'star', speed: 200 });
           fx.floatText(x, y - this.cell * 0.5, '🌈 彩虹魔杖!', '#fff', Math.max(14, this.cell * 0.34), '#d92563');
-          this.anim = { kind: 'transform', t: 0, dur: 0.28, r: phase.r, c: phase.c };
+          this.anim = { kind: 'transform', t: 0, dur: 0.3 * M, r: phase.r, c: phase.c };
           this._finish = resolve;
           break;
         }
         case 'shuffle': {
           fx.floatText(this.size / 2, this.size / 2, '🌀 自动洗牌', '#fff', Math.max(18, this.cell * 0.5), '#7a3b8d');
-          this.anim = { kind: 'shuffle', t: 0, dur: 0.36, next: phase.snapshot };
+          this.anim = { kind: 'shuffle', t: 0, dur: 0.4 * M, next: phase.snapshot };
           this._finish = resolve;
           break;
         }
@@ -323,6 +404,41 @@ export class BoardRenderer {
     }
   }
 
+  // 统一推进动画时间轴：特效与落定粒子严格跟随倍速/暂停，不依赖 setTimeout
+  advanceAnim(dt) {
+    const a = this.anim;
+    if (!a) return;
+    const prevT = a.t;
+    a.t += dt;
+    if (a.pendingFx) {
+      while (a.fxCursor < a.pendingFx.length && a.pendingFx[a.fxCursor].at <= a.t) {
+        a.pendingFx[a.fxCursor++].run();
+      }
+    }
+    if (a.kind === 'fall') {
+      for (const it of a.items) {
+        const end = it.delay + it.span;
+        if (!a.landed.has(it.id) && prevT < end && a.t >= end) {
+          a.landed.add(it.id);
+          this.effects.landing(it.toX, it.toY, it.color, this.cell);
+        }
+      }
+    }
+    if (a.t >= a.dur) {
+      if (a.pendingFx) {
+        while (a.fxCursor < a.pendingFx.length) a.pendingFx[a.fxCursor++].run();
+      }
+      if (a.kind === 'fall') {
+        for (const it of a.items) {
+          if (!a.landed.has(it.id)) this.effects.landing(it.toX, it.toY, it.color, this.cell);
+        }
+      }
+      if (a.kind === 'shuffle' && a.next) this.view = a.next;
+      this.anim = null;
+      if (this._finish) { const fn = this._finish; this._finish = null; fn(); }
+    }
+  }
+
   draw() {
     if (this._stageEl) {
       const sw = this._stageEl.clientWidth, sh = this._stageEl.clientHeight;
@@ -342,16 +458,9 @@ export class BoardRenderer {
     ctx.save();
     ctx.translate(this.effects.shakeX, this.effects.shakeY);
 
-    // 动画进度
-    if (this.anim) this.anim.t += (this._lastDt || 0.016) * this.speed;
-    let animK = 1;
-    if (this.anim) animK = clamp01(this.anim.t / this.anim.dur);
-    if (this.anim && animK >= 1) {
-      if (this.anim.kind === 'shuffle' && this.anim.next) this.view = this.anim.next;
-      this.anim = null;
-      if (this._finish) { const fn = this._finish; this._finish = null; fn(); }
-      animK = 1;
-    }
+    // 动画进度与按时间轴同步的分批特效、落定反馈
+    this.advanceAnim((this._lastDt || 0.016) * this.speed);
+    const animK = this.anim ? clamp01(this.anim.t / this.anim.dur) : 1;
 
     // 1) 格子底
     const conveyors = this.levelConveyors || [];
@@ -406,26 +515,27 @@ export class BoardRenderer {
         const kk = a.back
           ? (animK < 0.5 ? animK * 2 : (1 - animK) * 2)
           : easeInOut(animK);
-        if (a.gemA) overrides.set(a.gemA.id, { x: a.fromA.x + (a.toA.x - a.fromA.x) * kk, y: a.fromA.y + (a.toA.y - a.fromA.y) * kk, scale: 1.08 });
-        if (a.gemB) overrides.set(a.gemB.id, { x: a.fromB.x + (a.toB.x - a.fromB.x) * kk, y: a.fromB.y + (a.toB.y - a.fromB.y) * kk, scale: 1.08 });
+        const lift = Math.sin(kk * Math.PI) * a.arc;
+        if (a.gemA) overrides.set(a.gemA.id, { x: a.fromA.x + (a.toA.x - a.fromA.x) * kk, y: a.fromA.y + (a.toA.y - a.fromA.y) * kk - lift, scale: 1 + Math.sin(kk * Math.PI) * 0.1 });
+        if (a.gemB) overrides.set(a.gemB.id, { x: a.fromB.x + (a.toB.x - a.fromB.x) * kk, y: a.fromB.y + (a.toB.y - a.fromB.y) * kk + lift, scale: 1 + Math.sin(kk * Math.PI) * 0.1 });
       } else if (a.kind === 'fall') {
-        const k = easeOutCubic(animK);
-        // 落地瞬间的轻微挤压回弹
-        const squash = animK > 0.78 ? 1 - Math.sin(((animK - 0.78) / 0.22) * Math.PI) * 0.14 : 1;
-        for (const m of a.moves) {
-          const from = this.center(m.fromR, m.fromC), to = this.center(m.toR, m.toC);
-          overrides.set(m.gem.id, { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, scale: 1, squash });
-        }
-        for (const sp of a.spawns) {
-          const to = this.center(sp.r, sp.c);
-          const startY = this.pad - this.cell * 0.6 - (sp.r * 0.15) * this.cell;
-          overrides.set(sp.gem.id, { x: to.x, y: startY + (to.y - startY) * k, scale: 1, squash });
+        // 逐颗独立时间轴：重力加速 → 过冲回弹 → 落定挤压；末尾停驻保持完整可见
+        for (const it of a.items) {
+          const u = clamp01((a.t - it.delay) / it.span);
+          const k = easeFall(u);
+          const squash = u > 0.82 ? 1 - Math.sin(((u - 0.82) / 0.18) * Math.PI) * 0.16 : 1;
+          const scale = u < 0.05 ? 0.94 + u * 1.2 : 1;
+          overrides.set(it.id, {
+            x: it.fromX + (it.toX - it.fromX) * k,
+            y: it.fromY + (it.toY - it.fromY) * k,
+            scale, squash,
+          });
         }
       } else if (a.kind === 'conveyor') {
         const k = easeInOut(animK);
         for (const m of a.moves) {
           const from = this.center(m.fromR, m.fromC), to = this.center(m.toR, m.toC);
-          overrides.set(m.gem.id, { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, scale: 1.04 });
+          overrides.set(m.gem.id, { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, scale: 1 + Math.sin(animK * Math.PI) * 0.05 });
         }
       } else if (a.kind === 'clear') {
         const spawnSet = new Set(a.spawns);
@@ -433,7 +543,7 @@ export class BoardRenderer {
           const g = this.view[r][c].gem;
           if (g && spawnSet.has(g.id)) {
             const p = this.center(r, c);
-            overrides.set(g.id, { x: p.x, y: p.y, scale: Math.max(0.01, easeOutBack(clamp01((animK - 0.35) / 0.65))) });
+            overrides.set(g.id, { x: p.x, y: p.y, scale: Math.max(0.01, easeOutBack(clamp01((animK - 0.42) / 0.58))) });
           }
         }
       } else if (a.kind === 'transform') {
@@ -457,7 +567,9 @@ export class BoardRenderer {
         const cell = this.view[r][c];
         if (cell.stone > 0) this.drawStone(ctx, r, c, cell.stone);
       }
-      // 糖果
+      // 糖果（裁剪到棋盘内，新补糖从顶部边缘自然滑入，不会溢出压住 HUD）
+      ctx.save();
+      roundRect(ctx, 0, 0, s, s, 22); ctx.clip();
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const g = this.view[r][c].gem;
         if (!g || overrides.has(g.id)) continue;
@@ -472,6 +584,7 @@ export class BoardRenderer {
           ctx.stroke(); ctx.restore();
         }
       }
+      ctx.restore();
       // 覆盖层：传送门、雪、链、冰面光泽、毒液、气泡、礼盒
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const cell = this.view[r][c];
@@ -487,6 +600,8 @@ export class BoardRenderer {
 
     // 绘制动画中的糖果
     if (this.view) {
+      ctx.save();
+      roundRect(ctx, 0, 0, s, s, 22); ctx.clip();
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const g = this.view[r][c].gem;
         if (!g || !overrides.has(g.id)) continue;
@@ -498,18 +613,26 @@ export class BoardRenderer {
           this.drawGem(ctx, o.x, o.y, g, o.scale ?? 1, 0);
         }
       }
+      ctx.restore();
     }
 
-    // 消除残影
+    // 消除残影：先亮闪膨胀，再旋转碎散
     if (this.anim && this.anim.kind === 'clear') {
-      const k = clamp01(animK / 0.75);
+      const k = clamp01(animK / 0.82);
       for (const g of this.anim.ghosts) {
         ctx.save();
         ctx.globalAlpha = 1 - k;
         ctx.translate(g.pos.x, g.pos.y);
-        const sc = 1 + Math.sin(k * Math.PI) * 0.35 - k * 0.8;
-        ctx.scale(Math.max(0.01, sc), Math.max(0.01, sc));
-        this.drawGem(ctx, 0, 0, g.gem, 1, k * 4);
+        const sc = k < 0.35
+          ? 1 + (k / 0.35) * 0.28
+          : Math.max(0.02, 1.28 - ((k - 0.35) / 0.65) * 1.2);
+        ctx.scale(sc, sc);
+        this.drawGem(ctx, 0, 0, g.gem, 1, k * 2.4);
+        if (k < 0.3) {
+          ctx.globalAlpha = (1 - k / 0.3) * 0.5;
+          ctx.fillStyle = '#fff';
+          ctx.beginPath(); ctx.arc(0, 0, this.cell * 0.36, 0, Math.PI * 2); ctx.fill();
+        }
         ctx.restore();
       }
     }

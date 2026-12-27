@@ -12,6 +12,7 @@ export class Effects {
     this.flashes = [];
     this.sweep = null;
     this.storm = null;
+    this.glow = null;
     this.shake = 0;
     this.shakeX = 0;
     this.shakeY = 0;
@@ -20,7 +21,7 @@ export class Effects {
   clear() {
     this.particles = []; this.floaters = []; this.rings = [];
     this.beams = []; this.arcs = []; this.flashes = [];
-    this.sweep = null; this.storm = null; this.shake = 0;
+    this.sweep = null; this.storm = null; this.glow = null; this.shake = 0;
   }
 
   burst(x, y, color, count = 14, opts = {}) {
@@ -101,6 +102,29 @@ export class Effects {
     this.burst(x, y, '#ff9f1c', 18, { shape: 'square', speed: 220, size: 7, gravity: 420 });
     this.burst(x, y, '#ff4d6d', 10, { shape: 'star', speed: 190, size: 6, gravity: 280 });
     this.ring(x, y, '#ffd60a', 44, 5);
+  }
+
+  // 糖果落定：糖霜微尘与轻弹光点，强化「落稳了才继续」的节奏感
+  landing(x, y, color = '#ffffff', cell = 54) {
+    const count = 4;
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      this.particles.push({
+        x: x + side * cell * 0.22, y: y + cell * 0.32,
+        vx: side * (28 + Math.random() * 34), vy: -(26 + Math.random() * 26),
+        g: 210, drag: 0.94, size: 2 + Math.random() * 2,
+        life: 0.24 + Math.random() * 0.12, maxLife: 0.36,
+        color: i === 1 ? color : '#ffffff', shape: 'circle',
+        rot: 0, vr: 0, alpha: 0.85,
+      });
+    }
+    this.trim();
+  }
+
+  // 连击光晕：棋盘边缘泛起暖色呼吸光
+  comboGlow(combo, size) {
+    const color = combo >= 5 ? '#ff9f1c' : combo >= 3 ? '#ffd60a' : '#ff9bb0';
+    this.glow = { color, t: 0, dur: 0.7, w: size, h: size, strength: Math.min(1, 0.25 + combo * 0.11) };
   }
 
   ring(x, y, color, maxR = 90, width = 5) {
@@ -192,6 +216,10 @@ export class Effects {
       this.storm.t += dt;
       if (this.storm.t >= this.storm.dur) this.storm = null;
     }
+    if (this.glow) {
+      this.glow.t += dt;
+      if (this.glow.t >= this.glow.dur) this.glow = null;
+    }
     if (this.shake > 0.1) {
       this.shakeX = (Math.random() - 0.5) * 2 * this.shake;
       this.shakeY = (Math.random() - 0.5) * 2 * this.shake;
@@ -201,6 +229,26 @@ export class Effects {
 
   draw(ctx) {
     ctx.save();
+    // 连击边缘光晕
+    if (this.glow) {
+      const g = this.glow;
+      const k = g.t / g.dur;
+      ctx.save();
+      ctx.globalAlpha = Math.sin(k * Math.PI) * g.strength * 0.65;
+      ctx.strokeStyle = g.color;
+      ctx.lineWidth = 10 + Math.sin(k * Math.PI) * 8;
+      ctx.shadowColor = g.color; ctx.shadowBlur = 26;
+      const x = 3, y = 3, w = g.w - 6, h = g.h - 6, r = 20;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
     // 光束
     for (const b of this.beams) {
       const k = 1 - b.t / b.dur;

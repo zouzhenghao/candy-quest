@@ -32,7 +32,7 @@ function defaultProfile(name, avatar) {
       poisonCleared: 0, bubblesPopped: 0, giftsOpened: 0, teleports: 0, stormsUsed: 0,
       rainbowCreated: 0, totalScore: 0, maxCombo: 0, deepAutoWins: 0,
     },
-    settings: { sfx: true, music: true, vibration: true },
+    settings: { sfx: true, music: true, vibration: true, animProfile: 'silky' },
     assistEnabled: false,
     assistEverUsed: false,
   };
@@ -54,7 +54,7 @@ export class SaveStore {
         ...defaultProfile(p.name || '玩家', p.avatar || '🐻'),
         ...p,
         items: { ...defaultProfile('', '').items, ...(p.items || {}) },
-        settings: { sfx: true, music: true, vibration: true, ...(p.settings || {}) },
+        settings: { sfx: true, music: true, vibration: true, animProfile: 'silky', ...(p.settings || {}) },
         stats: { ...defaultProfile('', '').stats, ...(p.stats || {}) },
         levels: p.levels || {},
         achievements: p.achievements || {},
@@ -327,6 +327,9 @@ export class SaveStore {
     if (Object.values(p.limit || {}).some(r => r?.aiSolved)) grant('ai_breaker');
     if ((p.forged?.solved || 0) >= 1) grant('forged_master');
     if ((p.stats?.deepAutoWins || 0) >= 1) grant('deep_auto');
+    if ((ctx.engine?.stats.maxCombo || 0) >= 8 || p.stats.maxCombo >= 8) grant('combo8');
+    if ((ctx.engine?.score || 0) >= 50000 || (p.endless?.best || 0) >= 50000 || (p.timed?.best || 0) >= 50000) grant('score50k');
+    if ((p.forged?.solved || 0) >= 3) grant('forge3');
     return unlocked;
   }
 

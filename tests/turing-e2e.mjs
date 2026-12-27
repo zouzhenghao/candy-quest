@@ -112,7 +112,7 @@ assert.ok(nar.includes('📈'), '解说应列出实际收益');
 
 console.log('5) 切到 1× 并等待 AI 通关与战术复盘');
 await evaluate(`document.querySelector('[data-replay-speed="1"]').click()`);
-await waitFor(async () => await evaluate(`document.getElementById('rvMap') !== null`), 45000, 'AI 破局复盘弹层');
+await waitFor(async () => await evaluate(`document.getElementById('rvMap') !== null`), 150000, 'AI 破局复盘弹层');
 const review = await evaluate(`document.getElementById('modalRoot').textContent`);
 assert.ok(review.includes('AI 慢动作破局完成'));
 assert.ok(review.includes('为什么人类做不到'), '应给出人类与 AI 对照');
